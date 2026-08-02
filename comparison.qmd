@@ -1,0 +1,3195 @@
+---
+title: "sexual orientation"
+author: "Wenyi Wang"
+format: pdf
+editor: visual
+---
+
+# Basic setting
+
+```{r}
+setwd("/Users/wangmay/YRBSS/national total/comparison")
+
+library(haven) 
+library(dplyr)
+library(PSweight)
+library(lmtest)
+library(sandwich)
+library(ggplot2)
+library(tidyverse)
+library(psych)
+library(mice)
+library(naniar)
+library(finalfit)
+
+
+
+```
+
+# Import data
+
+```{r}
+#import data
+temp = list.files(pattern="\\.sav$")
+year <- c(2015, 2017, 2019, 2021, 2023)
+
+name <- c()
+
+for (i in 1:length(temp)) {
+  name <- c(name, paste0("yrbs", year[i]))
+  assign(name[i], read_sav(temp[i]))
+  assign(name[i],  
+         data.frame(year = year[i], 
+                    get(name[i]), 
+                    no = seq(1, nrow(get(name[i])))))
+}
+```
+
+# Variable selection
+
+## Demographic features
+
+```{r}
+for (i in 1:length(year)) {
+  df <- get(name[i]) %>%
+    mutate(
+      id = paste0(year, no, raceeth),
+      age = ifelse(Q1 <= 2, 1, Q1-1),# 1 now represent 13 years old or younger, 6 represent 18 years old or older
+      female = ifelse(Q2 == 1, 1, 0),
+      grade = ifelse(Q3 == 5, 0, Q3),
+      race = case_when(
+        raceeth == 5 ~ "White",
+        raceeth == 3 ~ "Black",
+        raceeth == 2 ~ "Asian",
+        raceeth == 6 ~ "Hispanic",
+        raceeth == 1 ~ "American Indian/Alaskan Native",
+        raceeth == 4 ~ "Native Hawaiian or Other Pacific Islander",
+        raceeth == 7 ~ "Multiple",
+        raceeth == 8 ~ "Multiple"
+      ),
+      bodyweight = case_when( # BMI-for-age percentile
+        bmipct < 5 ~ "underweight",
+        bmipct >= 5 & bmipct <85 ~ "healthyweight",
+        bmipct >= 85 & bmipct < 95 ~ "overweight",
+        bmipct >= 95 ~ "obesity"
+      ),
+      heights = Q6,
+      weights = Q7
+    )
+
+  assign(name[i], df)
+}
+
+#subset dataset
+name_demo <- c()
+for (i in 1:length(year)) {
+  name_demo <- c(name_demo, paste0("demo", year[i]))
+}
+
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]), select = c(id, year, age, female, race, grade, bodyweight, heights, weights))
+
+  assign(name_demo[i], df)
+}
+
+### combine dataset
+demo <- rbind(demo2015, demo2017, demo2019, demo2021, demo2023)
+
+# Missing detection
+demo_no_design <- demo |>
+  dplyr::select(-c(id, year))
+
+na_percent <- sapply(demo_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+demo %>%
+  select(-c(id, year)) %>%
+  slice_sample(n = 10000) %>%
+  vis_miss()
+
+## BMI missing detection
+### the missing is due to the missing of height and weight, instead of age and sex.
+### If either feet or inches is not filled in or is unreadable, then Height is set to missing
+### If Weight is missing or set to missing, then Height is set to missing. 
+### If Height is missing or set to missing, then Weight is set to missing. 
+### If Height or Weight are missing, BMI is set to missing
+### If age or sex is missing, Height, Weight, and BMI are set to missing because the biologically implausible limits (see next section) are based on age and sex. 
+
+bmi_missing <- demo %>%
+  mutate(height_na = ifelse(is.na(heights), 1, 0),
+         weight_na = ifelse(is.na(weights), 1, 0), 
+         bmi_na = ifelse(is.na(bodyweight), 1, 0))
+
+table(bmi_missing$height_na, bmi_missing$weight_na, useNA = "always")
+
+
+
+```
+
+## Victimization
+
+```{r}
+# physical victimization
+yrbs2023 <- yrbs2023 %>%
+  mutate(
+    threat_school = ifelse(QN15 == 1, 1, 0),
+    date_phy = ifelse(QN22 == 1, 1, 0),
+    date_phy_re = case_when(Q22 == 1 ~ "no dating",
+                            Q22 == 2 ~ "0", 
+                            Q22 >= 3 ~ "1", 
+                            TRUE ~ NA_character_),
+    bullied = ifelse(QN24 == 1, 1, 0),
+    bullied_elec = ifelse(QN25 == 1, 1, 0),
+  )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(
+    threat_school = ifelse(QN15 == 1, 1, 0),
+    date_phy = ifelse(QN22 == 1, 1, 0),
+    date_phy_re = case_when(Q22 == 1 ~ "no dating",
+                        Q22 == 2 ~ "0", 
+                        Q22 >= 3 ~ "1", 
+                        TRUE ~ NA_character_),
+    bullied = ifelse(QN23 == 1, 1, 0),
+    bullied_elec = ifelse(QN24 == 1, 1, 0),
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(
+    threat_school = ifelse(QN16 == 1, 1, 0),
+    date_phy = ifelse(QN22 == 1, 1, 0),
+    date_phy_re = case_when(Q22 == 1 ~ "no dating",
+                            Q22 == 2 ~ "0", 
+                            Q22 >= 3 ~ "1", 
+                            TRUE ~ NA_character_),
+    bullied = ifelse(QN23 == 1, 1, 0),
+    bullied_elec = ifelse(QN24 == 1, 1, 0),
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    threat_school = ifelse(QN16 == 1, 1, 0),
+    date_phy = ifelse(QN22 == 1, 1, 0),
+    date_phy_re = case_when(Q22 == 1 ~ "no dating",
+                            Q22 == 2 ~ "0", 
+                            Q22 >= 3 ~ "1", 
+                            TRUE ~ NA_character_),
+    bullied = ifelse(QN23 == 1, 1, 0),
+    bullied_elec = ifelse(QN24 == 1, 1, 0),
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    threat_school = ifelse(QN17 == 1, 1, 0),
+    date_phy = ifelse(QN22 == 1, 1, 0),
+    date_phy_re = case_when(Q22 == 1 ~ "no dating",
+                            Q22 == 2 ~ "0", 
+                            Q22 >= 3 ~ "1", 
+                            TRUE ~ NA_character_),
+    bullied = ifelse(QN24 == 1, 1, 0),
+    bullied_elec = ifelse(QN25 == 1, 1, 0),
+  )
+
+# sexual victimization
+yrbs2023 <- yrbs2023 %>%
+  mutate(
+    force_sex = ifelse(QN19 == 1, 1, 0),
+    sex_vio = ifelse(QN20 == 1, 1, 0), 
+    date_sex = ifelse(QN21 == 1, 1, 0),
+    date_sex_re = case_when(Q21 == 1 ~ "no dating",
+                            Q21 == 2 ~ "0", 
+                            Q21 >= 3 ~ "1", 
+                            TRUE ~ NA_character_)
+  )
+
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(
+    force_sex = ifelse(QN19 == 1, 1, 0),
+    sex_vio = ifelse(QN20 == 1, 1, 0), 
+    date_sex = ifelse(QN21 == 1, 1, 0),
+    date_sex_re = case_when(Q21 == 1 ~ "no dating",
+                            Q21 == 2 ~ "0", 
+                            Q21 >= 3 ~ "1", 
+                            TRUE ~ NA_character_)
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(
+    force_sex = ifelse(QN19 == 1, 1, 0),
+    sex_vio = ifelse(QN20 == 1, 1, 0), 
+    date_sex = ifelse(QN21 == 1, 1, 0),
+    date_sex_re = case_when(Q21 == 1 ~ "no dating",
+                            Q21 == 2 ~ "0", 
+                            Q21 >= 3 ~ "1", 
+                            TRUE ~ NA_character_)
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    force_sex = ifelse(QN19 == 1, 1, 0),
+    sex_vio = ifelse(QN20 == 1, 1, 0), 
+    date_sex = ifelse(QN21 == 1, 1, 0),
+    date_sex_re = case_when(Q21 == 1 ~ "no dating",
+                            Q21 == 2 ~ "0", 
+                            Q21 >= 3 ~ "1", 
+                            TRUE ~ NA_character_)
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    force_sex = ifelse(QN21 == 1, 1, 0),
+    sex_vio = ifelse(QN20 == 1, 1, 0), 
+    date_sex = ifelse(QN23 == 1, 1, 0),
+    date_sex_re = case_when(Q21 == 1 ~ "no dating",
+                        Q21 == 2 ~ "0", 
+                        Q21 >= 3 ~ "1", 
+                        TRUE ~ NA_character_)
+  )
+
+#combine data 
+name_victim <- c()
+for (i in 1:length(year)) {
+  name_victim <- c(name_victim, paste0("victim", year[i]))
+}
+
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, threat_school, date_phy, bullied, bullied_elec, force_sex, sex_vio, date_sex, date_phy_re, date_sex_re))
+
+  assign(name_victim[i], df)
+}
+
+### combine dataset
+victim <- rbind(victim2015, victim2017, victim2019, victim2021, victim2023)
+
+# Missing detection
+#The majority of the edit criteria compare two questions at a time to ensure logical consistency. If responses from two questions conflict logically, both questions are set to blank. 
+
+## Dating violence missing detection
+### the missing is due to the missing of height and weight, instead of age and sex.
+### If either feet or inches is not filled in or is unreadable, then Height is set to missing
+### If Weight is missing or set to missing, then Height is set to missing. 
+### If Height is missing or set to missing, then Weight is set to missing. 
+### If Height or Weight are missing, BMI is set to missing
+### If age or sex is missing, Height, Weight, and BMI are set to missing because the biologically implausible limits (see next section) are based on age and sex. 
+
+date_missing <- victim %>%
+  mutate(phy_all_na = ifelse(is.na(date_phy), 1, 0),
+         sex_all_na = ifelse(is.na(date_sex), 1, 0), 
+         phy_struc_na = ifelse(date_phy_re == "no dating", 1, 0),
+         sex_struc_na = ifelse(date_sex_re == "no dating", 1, 0)
+         )
+
+### there are 8200 respondents who choose no dating during 12 months in physical victimization but not in sexual victimization, and 933 who choose no dating during 12 months in sex victimization but not in physical victimization, and 15416 responsedents choose no dting in sexual victimization and physical victimization
+table(date_missing$phy_all_na, date_missing$sex_all_na, useNA = "always")
+table(date_missing$date_phy_re, date_missing$date_sex_re, useNA = "always")
+table(date_missing$phy_struc_na, date_missing$sex_struc_na, useNA = "always")
+
+### recoded these variables for sensitive check
+victim <- victim %>%
+  mutate(
+    # Strategy 1: Only recode when BOTH say "no dating"; 
+    # recode single "no dating" conflicts to NA
+    date_phy_struc_re1 = case_when(
+      date_phy_re == "no dating" & date_sex_re == "no dating" ~ "no dating",
+      date_phy_re == "no dating" & date_sex_re != "no dating" ~ NA_character_,
+      TRUE ~ date_phy_re
+    ),
+    date_sex_struc_re1 = case_when(
+      date_phy_re == "no dating" & date_sex_re == "no dating" ~ "no dating",
+      date_phy_re == "no dating" & date_sex_re != "no dating" ~ NA_character_,
+      TRUE ~ date_sex_re
+    ),
+    # Strategy 2: Recode all structural missings to "no dating"
+    # (if EITHER variable says "no dating", assume no dating)
+    date_phy_struc_re2 = case_when(
+      date_phy_re == "no dating" | date_sex_re == "no dating" ~ "no dating",
+      TRUE ~ date_phy_re
+    ),
+    date_sex_struc_re2 = case_when(
+      date_phy_re == "no dating" | date_sex_re == "no dating" ~ "no dating",
+      TRUE ~ date_sex_re
+    ),
+    
+    # Strategy 3: Recode all structural missings to NA
+    # (any "no dating" response creates missing data)
+    date_phy_struc_re3 = case_when(
+      date_phy_re == "no dating" | date_sex_re == "no dating" ~ NA_character_,
+      TRUE ~ date_phy_re
+    ), 
+    date_sex_struc_re3 = case_when(
+      date_phy_re == "no dating" | date_sex_re == "no dating" ~ NA_character_,
+      TRUE ~ date_sex_re
+    )   
+  )
+
+victim_no_design <- victim |>
+  dplyr::select(-c(id))
+
+na_percent <- sapply(victim_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+victim %>%
+  select(-c(id)) %>%
+  slice_sample(n = 10000) %>%
+  vis_miss()
+
+# For dating violence, using struc_re2 as the primary analysis. 
+```
+
+## Violence
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(
+    fight = ifelse(QN16 == 1, 1, 0), 
+    fight_school = ifelse(QN17 == 1, 1, 0),
+    weapon_school = ifelse(QN12 == 1, 1, 0),
+    seatbelt_nouse = ifelse(Q8 <= 2, 1, 0),
+    ride_drinkdrive = ifelse(QN9 == 1, 1, 0), 
+    ride_drink = case_when(
+      Q10 == 1 ~ "No driving",
+      Q10 == 2 ~ "0",
+      Q10 >= 3 ~ "1"
+    ),
+    ride_text = case_when(
+      Q11 == 1 ~ "No driving",
+      Q11 == 2 ~ "0",
+      Q11 >=3 ~ "1"
+    )
+  )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(
+    fight = ifelse(QN16 == 1, 1, 0), 
+    fight_school = ifelse(QN17 == 1, 1, 0),
+    weapon_school = ifelse(QN12 == 1, 1, 0),
+    seatbelt_nouse = ifelse(QN8 == 1, 1, 0),
+    ride_drinkdrive = ifelse(QN9 == 1, 1, 0), 
+    ride_drink = case_when(
+      Q10 == 1 ~ "No driving",
+      Q10 == 2 ~ "0",
+      Q10 >=3 ~ "1"
+    ),
+    ride_text = case_when(
+      Q11 == 1 ~ "No driving",
+      Q11 == 2 ~ "0",
+      Q11 >=3 ~ "1"
+    )
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(
+    fight = ifelse(QN17 == 1, 1, 0),
+    fight_school = ifelse(QN18 == 1, 1, 0),
+    weapon_school = ifelse(QN14 ==1, 1, 0),
+    seatbelt_nouse = ifelse(QN8 == 1, 1, 0),
+    ride_drinkdrive = ifelse(QN9 == 1, 1, 0), 
+    ride_drink = case_when(
+      Q10 == 1 ~ "No driving",
+      Q10 == 2 ~ "0",
+      Q10 >= 3 ~ "1"
+    ),
+    ride_text = case_when(
+      Q11 == 1 ~ "No driving",
+      Q11 == 2 ~ "0",
+      Q11 >= 3 ~ "1"
+    )
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    fight = ifelse(QN17 == 1, 1, 0),
+    fight_school = ifelse(QN18 == 1, 1, 0),
+    weapon_school = ifelse(QN14 ==1, 1, 0),
+    seatbelt_nouse = ifelse(QN8 == 1, 1, 0),
+    ride_drinkdrive = ifelse(QN9 == 1, 1, 0), 
+    ride_drink = case_when(
+      Q10 == 1 ~ "No driving",
+      Q10 == 2 ~ "0",
+      Q10 >= 3 ~ "1"
+    ),
+    ride_text = case_when(
+      Q11 == 1 ~ "No driving",
+      Q11 == 2 ~ "0",
+      Q11 >=3 ~ "1"
+    )
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    fight = ifelse(QN18 == 1, 1, 0),
+    fight_school = ifelse(QN20 == 1, 1, 0),
+    fight_injury = ifelse(QN19 == 1, 1, 0),
+    weapon_school = ifelse(QN13 ==1, 1, 0),
+    seatbelt_nouse = ifelse(QN9 == 1, 1, 0), # never or rarely
+    ride_drinkdrive = ifelse(QN10 == 1, 1, 0), 
+    ride_drink = case_when(
+      Q11 == 1 ~ "No driving",
+      Q11 == 2 ~ "0",
+      Q11 >=3 ~ "1"
+    ),
+    ride_text = case_when(
+      Q12 == 1 ~ "No driving",
+      Q12 == 2 ~ "0",
+      Q12 >=3 ~ "1"
+    )
+  )
+
+#subset
+name_fight <- c()
+for (i in 1:length(year)) {
+  name_fight <- c(name_fight, paste0("fight", year[i]))
+}
+
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, fight, fight_school, weapon_school, seatbelt_nouse, ride_drinkdrive, ride_drink, ride_text))
+
+  assign(name_fight[i], df)
+}
+
+### combine dataset
+fight <- rbind(fight2015, fight2017, fight2019, fight2021, fight2023)
+
+### Missing pattern in physical fighting
+fight_na <- fight %>% 
+  mutate(
+    fight_na = ifelse(is.na(fight), 1, 0),
+    fight_school_na = ifelse(is.na(fight_school), 1, 0)
+  )
+
+table(fight_na$fight_na, fight_na$fight_school_na, useNA = "always")
+
+### there are cross missing in general fighting and fighting in school. consistently, 3405 are true missing that both general fighting and fighting in school showed. 19779 respondents are missing in general fighting but not in fighting in school. and there are 1189 missing in fighting in school, but not missing in general fighting. 
+
+fight <- fight %>%
+  mutate(
+    # Strategy 1: 1 if ANY fighting; 0 if BOTH are "no"; 
+    # missing only if BOTH are missing
+    phy_fight_1 = case_when(
+      is.na(fight) & is.na(fight_school) ~ NA_real_,
+      fight == 1 | fight_school == 1 ~ 1,
+      fight == 0 & fight_school == 0 ~ 0,
+      TRUE ~ NA_real_
+    ),
+    
+    # Strategy 2: 1 if ANY fighting; 0 if BOTH are "no"; 
+    # missing if EITHER is missing
+    phy_fight_2 = case_when(
+      is.na(fight) | is.na(fight_school) ~ NA_real_,
+      fight == 1 | fight_school == 1 ~ 1,
+      fight == 0 & fight_school == 0 ~ 0,
+      TRUE ~ NA_real_
+    ),
+    
+    # Strtegy #: missing followed fight_school with only 6% missing rate
+    phy_fight_3 = case_when(
+      is.na(fight_school) ~ NA_real_,
+      fight == 1 | fight_school == 1 ~ 1,
+      TRUE ~ 0      
+    )
+  )
+
+# To maxmize sample size, combined general fighting and fighting in school in one variable and use the missing from school fighting. 
+
+fight_no_design <- fight |>
+  dplyr::select(-c(id))
+
+na_percent <- sapply(fight_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+fight %>%
+  select(-c(id)) %>%
+  slice_sample(n = 10000) %>%
+  vis_miss()
+```
+
+## Smoking
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(
+    smoke_ever_bin = ifelse(QN31 == 1, 1, 0),
+    smoke_age = ifelse(Q32 == 1, NA, Q32 - 1),
+    smoke_before_13 = case_when(
+      Q32 == 1 ~ "No smoking",
+      QN32 == 1 ~ "1",
+      Q32 >= 5 ~ "0"
+    ),
+    smoke_nostop = case_when(
+      Q40 == 1 ~ "No smoking",
+      Q40 == 2 ~ "0",
+      Q40 == 3 ~ "1"
+    ),
+    smoke_30d_bin = ifelse(QN33 == 1, 1, 0), #30d
+    smoke_10cigar = ifelse(QN34 == 1, 1, 0),
+    evapor_ever_bin = ifelse(QN35 == 1, 1, 0),
+    evapor_30d_bin = ifelse(QN36 == 1, 1, 0),
+    smokeless_30d_bin = ifelse(QN38 == 1, 1, 0),
+    cigar_30d_bin = ifelse(QN39 == 1, 1, 0),
+    smoke_quit = ifelse(QN40 == 1, 1, 0)
+  )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(
+    smoke_ever_bin = ifelse(QN30 == 1, 1, 0),
+    smoke_age = ifelse(Q31 == 1, NA, Q31 - 1), 
+    smoke_before_13 = case_when(
+      Q31 == 1 ~ "No smoking",
+      QN31 == 1 ~ "1",
+      Q31 >= 5 ~ "0"
+    ),
+    smoke_nostop = case_when(
+      Q39 == 1 ~ "No smoking",
+      Q39 == 2 ~ "0",
+      Q39 == 3 ~ "1"
+    ),
+    smoke_30d_bin = ifelse(QN32 == 1, 1, 0), 
+    evapor_ever_bin = ifelse(QN34 == 1, 1, 0),
+    evapor_30d_bin = ifelse(QN35 == 1, 1, 0),
+    smokeless_30d_bin = ifelse(QN37 == 1, 1, 0),
+    cigar_30d_bin = ifelse(QN38 == 1, 1, 0),
+    smoke_quit = ifelse(QN39 == 1, 1, 0)
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(
+    smoke_ever_bin = ifelse(QN30 == 1, 1, 0),
+    smoke_age = ifelse(Q31 == 1, NA, Q31 - 1), 
+    smoke_before_13 = case_when(
+      Q31 == 1 ~ "No smoking",
+      QN31 == 1 ~ "1",
+      Q31 >= 5 ~ "0"
+    ),
+    smoke_nostop = case_when(
+      Q39 == 1 ~ "No smoking",
+      Q39 == 2 ~ "0",
+      Q39 == 3 ~ "1"
+    ),
+    smoke_30d_bin = ifelse(QN32 == 1, 1, 0), 
+    evapor_ever_bin = ifelse(QN34 == 1, 1, 0),
+    evapor_30d_bin = ifelse(QN35 == 1, 1, 0),
+    smokeless_30d_bin = ifelse(QN37 == 1, 1, 0),
+    cigar_30d_bin = ifelse(QN38 == 1, 1, 0),
+    smoke_quit = ifelse(QN39 == 1, 1, 0)
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    smoke_ever_bin = ifelse(QN30 == 1, 1, 0),
+    smoke_age = ifelse(Q31 == 1, NA, Q31 - 1), 
+    smoke_before_13 = case_when(
+      Q31 == 1 ~ "No smoking",
+      QN31 == 1 ~ "1",
+      Q31 >= 5 ~ "0"
+    ),
+    smoke_nostop = case_when(
+      Q39 == 1 ~ "No smoking",
+      Q39 == 2 ~ "0",
+      Q39 == 3 ~ "1"
+    ),
+    smoke_30d_bin = ifelse(QN32 == 1, 1, 0), 
+    evapor_ever_bin = ifelse(QN34 == 1, 1, 0),
+    evapor_30d_bin = ifelse(QN35 == 1, 1, 0),
+    smokeless_30d_bin = ifelse(QN37 == 1, 1, 0),
+    cigar_30d_bin = ifelse(QN38 == 1, 1, 0),
+    smoke_quit = ifelse(QN39 == 1, 1, 0)
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    smoke_ever_bin = ifelse(QN31 == 1, 1, 0),
+    smoke_age = ifelse(Q32 == 1, NA, Q32 - 1), 
+    smoke_before_13 = case_when(
+      Q32 == 1 ~ "No smoking",
+      QN32 == 1 ~ "1",
+      Q32 >= 5 ~ "0"
+    ),
+    smoke_nostop = case_when(
+      Q36 == 1 ~ "No smoking",
+      Q36 == 2 ~ "0",
+      Q36 == 3 ~ "1" # didn't quit smoking
+    ),
+    smoke_30d_bin = ifelse(QN33 == 1, 1, 0), 
+    evapor_ever_bin = ifelse(QN39 == 1, 1, 0),
+    evapor_30d_bin = ifelse(QN40 == 1, 1, 0),
+    smokeless_30d_bin = ifelse(QN37 == 1, 1, 0),
+    cigar_30d_bin = ifelse(QN38 == 1, 1, 0),
+    smoke_quit = ifelse(QN36 == 1, 1, 0)
+  )
+
+#subset
+name_smoke <- c()
+for (i in 1:length(year)) {
+  name_smoke <- c(name_smoke, paste0("smoke", year[i]))
+}
+
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, smoke_ever_bin, smokeless_30d_bin, cigar_30d_bin, evapor_ever_bin, smoke_30d_bin, evapor_30d_bin, smoke_before_13, smoke_nostop))
+
+  assign(name_smoke[i], df)
+}
+
+### combine dataset
+smoke <- rbind(smoke2015, smoke2017, smoke2019, smoke2021, smoke2023)
+
+### Conflict pattern in missing
+
+cigarette_na <- smoke %>%
+  mutate(
+    smoke_ever_bin_na = ifelse(is.na(smoke_ever_bin), 1, 0),
+    smoke_30d_bin_na = ifelse(is.na(smoke_30d_bin), 1, 0),
+    smoke_before_13_na = ifelse(is.na(smoke_before_13), 1, 0),
+    smoke_nostop_na = ifelse(is.na(smoke_nostop), 1, 0)
+  )
+
+table(cigarette_na$smoke_ever_bin_na, cigarette_na$smoke_30d_bin_na)
+table(cigarette_na$smoke_ever_bin_na, cigarette_na$smoke_before_13_na)
+table(cigarette_na$smoke_ever_bin_na, cigarette_na$smoke_nostop_na)
+
+### recode to maximice sample size
+smoke <- smoke %>%
+  mutate(
+    smoke_ever_bin_re = case_when(
+      # Code as 1 (ever smoked) if ANY indicator suggests smoking
+      smoke_30d_bin == 1 ~ 1,
+      smoke_ever_bin == 1 ~ 1,
+      smoke_before_13 == "1" | smoke_before_13 == "0" ~ 1,  # Any answer to age questions = smoking
+      smoke_nostop == "1" | smoke_nostop == "0" ~ 1,        # Any answer to quit questions = smoking
+      smoke_ever_bin == 0 ~ 0,
+      smoke_before_13 == "No smoking" | smoke_nostop == "No smoking" ~ 0,
+      TRUE ~ NA_real_
+    )
+  ) %>%
+  mutate(
+    smoke_before_13_re = case_when(
+      smoke_before_13 == "1" ~ "1",
+      smoke_before_13 == "0" ~ "0",
+      smoke_before_13 == "No smoking" ~ "No smoking",
+      smoke_ever_bin_re == 0 ~ "No smoking",
+      TRUE ~ NA_character_
+    ),
+    smoke_nostop_re = case_when(
+      smoke_nostop == "1" ~ "1",
+      smoke_nostop == "0" ~ "0",
+      smoke_nostop == "No smoking" ~ "No smoking",
+      smoke_ever_bin_re == 0 ~ "No smoking",
+      TRUE ~ NA_character_
+    )    
+  ) %>%
+  mutate(
+    smoke_30d_bin_re = case_when(
+      smoke_ever_bin_re == 0 ~ 0,
+      TRUE ~ smoke_30d_bin
+    )
+  ) %>%
+  mutate(
+    evapor_ever_bin_re = case_when(
+      evapor_30d_bin == 1 ~ 1,
+      TRUE ~ evapor_ever_bin
+    ),
+    evapor_30d_bin_re = case_when(
+      evapor_30d_bin == 0 | evapor_ever_bin == 0 ~ 0,
+      evapor_30d_bin == 1 ~ 1,
+      TRUE ~ NA_real_
+    )
+  )
+
+# Missing pattern detect
+smoke_no_design <- smoke |>
+  dplyr::select(-c(id))
+
+na_percent <- sapply(smoke_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+smoke %>%
+  select(-c(id)) %>%
+  slice_sample(n = 10000) %>%
+  vis_miss()
+```
+
+## Alcohol
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(
+    drink_age = ifelse(Q41 == 1, NA, Q41 - 1), 
+    drink_before_13 = case_when(
+      Q41 == 1 ~ "no drinking",
+      Q41 == 2 ~ "1",
+      Q41 == 3 ~ "0"
+    ),
+    drink_30d_bin = ifelse(QN42 == 1, 1, 0),
+    drink_30d_fre = Q42 - 1,
+    binge_30d_bin = ifelse(QN43 == 1, 1, 0),
+    binge_30d_fre = Q43 - 1
+  )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(
+    drink_age = ifelse(Q40 == 1, NA, Q40 - 1), 
+    drink_before_13 = case_when(
+      Q40 == 1 ~ "no drinking",
+      Q40 == 2 ~ "1",
+      Q40 == 3 ~ "0"
+    ),
+    drink_30d_bin = ifelse(QN41 == 1, 1, 0),
+    drink_30d_fre = Q41 - 1,
+    binge_30d_bin = ifelse(QN42 == 1, 1, 0),
+    binge_30d_fre = Q42 - 1
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(
+    drink_age = ifelse(Q40 == 1, NA, Q40 - 1),
+    drink_before_13 = case_when(
+      Q40 == 1 ~ "no drinking",
+      Q40 == 2 ~ "1",
+      Q40 == 3 ~ "0"
+    ),
+    drink_30d_bin = ifelse(QN41 == 1, 1, 0),
+    drink_30d_fre = Q41 - 1,
+    binge_30d_bin = ifelse(QN42 == 1, 1, 0),
+    binge_30d_fre = Q42 - 1
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    drink_ever_bin = ifelse(QN40 == 1, 1, 0),
+    drink_age = ifelse(Q41 == 1, NA, Q41 - 1), 
+    drink_before_13 = case_when(
+      Q41 == 1 ~ "no drinking",
+      Q41 == 2 ~ "1",
+      Q41 == 3 ~ "0"
+    ),
+    drink_30d_bin = ifelse(QN42 == 1, 1, 0),
+    drink_30d_fre = Q42 - 1,
+    binge_30d_bin = ifelse(QN43 == 1, 1, 0),
+    binge_30d_fre = Q44 - 1
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    drink_ever_bin = ifelse(QN41 == 1, 1, 0),
+    drink_age = ifelse(Q42 == 1, NA, Q42 - 1), 
+    drink_before_13 = case_when(
+      Q42 == 1 ~ "no drinking",
+      Q42 == 2 ~ "1",
+      Q42 == 3 ~ "0"
+    ),
+    drink_30d_bin = ifelse(QN43 == 1, 1, 0),
+    drink_30d_fre = Q43 - 1,
+    binge_30d_bin = ifelse(QN44 == 1, 1, 0),
+    binge_30d_fre = Q44 - 1
+  )
+
+name_drink <- c()
+for (i in 1:length(year)) {
+  name_drink <- c(name_drink, paste0("drink", year[i]))
+}
+
+
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, drink_30d_bin, binge_30d_bin, drink_before_13))
+
+  assign(name_drink[i], df)
+}
+
+### combine dataset
+drink <- rbind(drink2015, drink2017, drink2019, drink2021, drink2023)
+
+### maximize sample size
+drink <- drink %>%
+  mutate(
+    drink_30d_bin_re = case_when(
+      # Code as 1 if ANY indicator suggests drinking
+      drink_30d_bin == 1 ~ 1,
+      binge_30d_bin == "0" | binge_30d_bin == "1" ~ 1,  # Any binge answer = drinking
+      
+      # Code as 0 if indicators show no drinking
+      drink_30d_bin == 0 ~ 0,
+      binge_30d_bin == "no drinking" ~ 0,
+      
+      # Missing only if both are missing
+      TRUE ~ NA_real_
+    ),
+    binge_30d_bin_re = case_when(
+      drink_30d_bin_re == 0 ~ "no drinking",
+      binge_30d_bin == "0" ~ "0",
+      binge_30d_bin == "1" ~ "1",
+      TRUE ~ NA_character_
+    )
+  )
+# Missing pattern detect
+drink_no_design <- drink |>
+  dplyr::select(-c(id))
+
+na_percent <- sapply(drink_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+drink %>%
+  select(-c(id)) %>%
+  slice_sample(n = 10000) %>%
+  vis_miss()
+```
+
+## Marijuna use
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(
+    mari_ever_bin = ifelse(QN46 == 1, 1, 0),
+    mari_ever_fre = Q46 - 1,
+    mari_30d_bin = ifelse(QN48 == 1, 1, 0),
+    mari_30d_fre = Q48 - 1,
+    mari_age = ifelse(Q47 == 1, NA, Q47 - 1), 
+  )
+
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(
+    mari_ever_bin = ifelse(QN45 == 1, 1, 0),
+    mari_ever_fre = Q45 - 1,
+    mari_30d_bin = ifelse(QN47 == 1, 1, 0),
+    mari_30d_fre = Q47 - 1,
+    mari_age = ifelse(Q46 == 1, NA, Q46 - 1), 
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(
+    mari_ever_bin = ifelse(QN45 == 1, 1, 0),
+    mari_ever_fre = Q45 - 1,
+    mari_30d_bin = ifelse(QN47 == 1, 1, 0),
+    mari_30d_fre = Q47 - 1,
+    mari_age = ifelse(Q46 == 1, NA, Q46 - 1),
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    mari_ever_bin = ifelse(QN46 == 1, 1, 0),
+    mari_ever_fre = Q46 - 1,
+    mari_30d_bin = ifelse(QN48 == 1, 1, 0),
+    mari_30d_fre = Q48 - 1,
+    mari_age = ifelse(Q47 == 1, NA, Q47 - 1), 
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    mari_ever_bin = ifelse(QN47 == 1, 1, 0),
+    mari_ever_fre = Q47 - 1,
+    mari_30d_bin = ifelse(QN49 == 1, 1, 0),
+    mari_30d_fre = Q49 - 1,
+    mari_age = ifelse(Q48 == 1, NA, Q48 - 1), 
+  )
+
+name_mari <- c()
+for (i in 1:length(year)) {
+  name_mari <- c(name_mari, paste0("mari", year[i]))
+}
+
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, mari_ever_bin, mari_30d_bin)
+    )
+
+  assign(name_mari[i], df)
+}
+### combine dataset
+mari<- rbind(mari2015, mari2017, mari2019, mari2021, mari2023)
+
+## Recode missing
+mari <- mari %>%
+  mutate(
+    mari_ever_bin_re = case_when(
+      # Code as 1 if ANY indicator suggests marijuana use
+      mari_30d_bin == 1 ~ 1,
+      mari_ever_bin == 1 ~ 1,
+      
+      # Code as 0 if any indicator shows no use
+      mari_ever_bin == 0 ~ 0,
+      mari_30d_bin == 0 ~ 0,
+      
+      # Missing only if both are missing
+      TRUE ~ NA_real_
+    ),
+    mari_30d_bin_re = case_when(
+      # Preserve valid mari_30d_bin data
+      mari_30d_bin == 1 ~ 1,
+      mari_30d_bin == 0 ~ 0,
+      
+      # If mari_30d is missing but mari_ever shows no use, code as 0
+      mari_ever_bin_re == 0 ~ 0,
+      
+      # Missing if mari_30d missing and ever use is positive or missing
+      TRUE ~ NA_real_
+    )
+  )
+
+# Missing pattern detect
+mari_no_design <- mari |>
+  dplyr::select(-c(id))
+
+na_percent <- sapply(mari_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+```
+
+## Illegal use
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(   
+    pre_ever_bin = ifelse(QN49 == 1, 1, 0),
+    pre_ever_fre = Q49 - 1,
+    coca_ever_bin = ifelse(QN50 == 1, 1, 0),
+    coca_ever_fre = Q50 - 1,
+    inhal_ever_bin = ifelse(QN51 == 1, 1, 0),
+    inhal_ever_fre = Q51 - 1, 
+    heroin_ever_bin = ifelse(QN52 == 1, 1, 0),
+    heroin_ever_fre = Q52 - 1, 
+    meth_ever_bin = ifelse(QN53 == 1, 1, 0),
+    meth_ever_fre = Q53 - 1, 
+    ecst_ever_bin = ifelse(QN54 == 1, 1, 0),
+    ecst_ever_fre = Q54 - 1, 
+    inject_ever_bin = ifelse(QN55 == 1, 1, 0)
+  )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(   
+    pre_ever_bin = ifelse(QN49 == 1, 1, 0),
+    pre_ever_fre = Q49 - 1,
+    coca_ever_bin = ifelse(QN50 == 1, 1, 0),
+    coca_ever_fre = Q50 - 1,
+    inhal_ever_bin = ifelse(QN51 == 1, 1, 0),
+    inhal_ever_fre = Q51 - 1, 
+    heroin_ever_bin = ifelse(QN52 == 1, 1, 0),
+    heroin_ever_fre = Q52 - 1, 
+    meth_ever_bin = ifelse(QN53 == 1, 1, 0),
+    meth_ever_fre = Q53 - 1, 
+    ecst_ever_bin = ifelse(QN54 == 1, 1, 0),
+    ecst_ever_fre = Q54 - 1, 
+    inject_ever_bin = ifelse(QN55 == 1, 1, 0)
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(   
+    pre_ever_bin = ifelse(QN49 == 1, 1, 0),
+    pre_ever_fre = Q49 - 1,
+    coca_ever_bin = ifelse(QN50 == 1, 1, 0),
+    coca_ever_fre = Q50 - 1,
+    inhal_ever_bin = ifelse(QN51 == 1, 1, 0),
+    inhal_ever_fre = Q51 - 1, 
+    heroin_ever_bin = ifelse(QN52 == 1, 1, 0),
+    heroin_ever_fre = Q52 - 1, 
+    meth_ever_bin = ifelse(QN53 == 1, 1, 0),
+    meth_ever_fre = Q53 - 1, 
+    ecst_ever_bin = ifelse(QN54 == 1, 1, 0),
+    ecst_ever_fre = Q54 - 1, 
+    steroid_ever_bin = ifelse(QN55 == 1, 1, 0),
+    steroid_ever_fre = Q55 - 1, 
+    inject_ever_bin = ifelse(QN56 == 1, 1, 0)
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    pre_ever_bin = ifelse(QN56 == 1, 1, 0),
+    pre_ever_fre = Q56 - 1,
+    coca_ever_bin = ifelse(QN49 == 1, 1, 0),
+    coca_ever_fre = Q49 - 1,
+    inhal_ever_bin = ifelse(QN50 == 1, 1, 0),
+    inhal_ever_fre = Q50 - 1, 
+    heroin_ever_bin = ifelse(QN51 == 1, 1, 0),
+    heroin_ever_fre = Q51 - 1, 
+    meth_ever_bin = ifelse(QN52 == 1, 1, 0),
+    meth_ever_fre = Q52 - 1, 
+    ecst_ever_bin = ifelse(QN53 == 1, 1, 0),
+    ecst_ever_fre = Q53 - 1, 
+    steroid_ever_bin = ifelse(QN55 == 1, 1, 0),
+    steroid_ever_fre = Q55 - 1, 
+    inject_ever_bin = ifelse(QN57 == 1, 1, 0)
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    pre_ever_bin = ifelse(QN57 == 1, 1, 0),
+    pre_ever_fre = Q57 - 1,
+    coca_ever_bin = ifelse(QN50 == 1, 1, 0),
+    coca_ever_fre = Q50 - 1,
+    inhal_ever_bin = ifelse(QN51 == 1, 1, 0),
+    inhal_ever_fre = Q51 - 1, 
+    heroin_ever_bin = ifelse(QN52 == 1, 1, 0),
+    heroin_ever_fre = Q52 - 1, 
+    meth_ever_bin = ifelse(QN53 == 1, 1, 0),
+    meth_ever_fre = Q53 - 1, 
+    ecst_ever_bin = ifelse(QN54 == 1, 1, 0),
+    ecst_ever_fre = Q54 - 1, 
+    steroid_ever_bin = ifelse(QN56 == 1, 1, 0),
+    steroid_ever_fre = Q56 - 1, 
+    inject_ever_bin = ifelse(QN58 == 1, 1, 0)
+  )
+
+#subset
+name_drug <- c()
+for (i in 1:length(year)) {
+  name_drug <- c(name_drug, paste0("drug", year[i]))
+}
+
+  
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, pre_ever_bin, coca_ever_bin, inhal_ever_bin, heroin_ever_bin, meth_ever_bin, ecst_ever_bin, inject_ever_bin))
+
+  assign(name_drug[i], df)
+}
+### combine dataset
+drug<- rbind(drug2015, drug2017, drug2019, drug2021, drug2023)
+```
+
+## Risky sex
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(   
+    sex_bin = ifelse(QN56 == 1, 1, 0),
+    early_sex = case_when(
+      Q57 == 1 ~ "no sex",
+      Q57 %in% c(2, 3) ~ "1",
+      Q57 >= 4 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_total = case_when(
+      # Had sexual intercourse with four or more persons during their life
+      Q58 == 1 ~ "no sex",
+      Q58 %in% c(5:7) ~ "1",
+      Q58 %in% c(2:4) ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_3m = case_when(
+      # had sexual intercourse with at least one person, during the 3 months before the survey
+      Q59 == 1 ~ "no sex entire life",
+      Q59 == 2 ~ "None during past 3 months",
+      Q59 %in% c(3:8) ~ "1",
+      TRUE ~ NA_character_
+    ),
+    sex_drug = case_when(
+      Q60 == 1 ~ "no sex",
+      Q60 == 2 ~ "1",
+      Q60 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    sex_condomn = case_when(
+      Q61 == 1 ~ "no sex",
+      Q61 == 2 ~ "1",
+      Q61 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    HIV_test = case_when(
+      Q81 == 1 ~ 1,
+      Q81 == 2 ~ 0,
+      TRUE ~ NA_real_
+    )
+    )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(   
+    sex_bin = ifelse(QN57 == 1, 1, 0),
+    early_sex = case_when( # Had sexual intercourse for the first time before age 13 years 
+      Q58 == 1 ~ "no sex",
+      Q58 %in% c(2, 3) ~ "1",
+      Q58 >= 4 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_total = case_when(
+      # Had sexual intercourse with four or more persons during their life
+      Q59 == 1 ~ "no sex",
+      Q59 %in% c(5:7) ~ "1",
+      Q59 %in% c(2:4) ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_3m = case_when(
+      # had sexual intercourse with at least one person, during the 3 months before the survey
+      Q60 == 1 ~ "no sex entire life",
+      Q60 == 2 ~ "None during past 3 months",
+      Q60 %in% c(3:8) ~ "1",
+      TRUE ~ NA_character_
+    ),
+    sex_drug = case_when(
+      Q61 == 1 ~ "no sex",
+      Q61 == 2 ~ "1",
+      Q61 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    sex_condomn = case_when(
+      Q62 == 1 ~ "no sex",
+      Q62 == 2 ~ "1",
+      Q62 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    HIV_test = case_when(
+      Q82 == 1 ~ 1,
+      Q82 == 2 ~ 0,
+      TRUE ~ NA_real_
+    )
+    )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(   
+    sex_bin = ifelse(QN58 == 1, 1, 0),
+    early_sex = case_when( # Had sexual intercourse for the first time before age 13 years 
+      Q59 == 1 ~ "no sex",
+      Q59 %in% c(2, 3) ~ "1",
+      Q59 >= 4 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_total = case_when(
+      # Had sexual intercourse with four or more persons during their life
+      Q60 == 1 ~ "no sex",
+      Q60 %in% c(5:7) ~ "1",
+      Q60 %in% c(2:4) ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_3m = case_when(
+      # had sexual intercourse with at least one person, during the 3 months before the survey
+      Q61 == 1 ~ "no sex entire life",
+      Q61 == 2 ~ "None during past 3 months",
+      Q61 %in% c(3:8) ~ "1",
+      TRUE ~ NA_character_
+    ),
+    sex_drug = case_when(
+      Q62 == 1 ~ "no sex",
+      Q62 == 2 ~ "1",
+      Q62 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    sex_condomn = case_when(
+      Q63 == 1 ~ "no sex",
+      Q63 == 2 ~ "1",
+      Q63 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    HIV_test = case_when(
+      Q84 == 1 ~ 1,
+      Q84 == 2 ~ 0,
+      TRUE ~ NA_real_
+    )
+    )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(   
+    sex_bin = ifelse(QN59 == 1, 1, 0),
+    early_sex = case_when( # Had sexual intercourse for the first time before age 13 years 
+      Q60 == 1 ~ "no sex",
+      Q60 %in% c(2, 3) ~ "1",
+      Q60 >= 4 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_total = case_when(
+      # Had sexual intercourse with four or more persons during their life
+      Q61 == 1 ~ "no sex",
+      Q61 %in% c(5:7) ~ "1",
+      Q61 %in% c(2:4) ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_3m = case_when(
+      # had sexual intercourse with at least one person, during the 3 months before the survey
+      Q62 == 1 ~ "no sex entire life",
+      Q62 == 2 ~ "None during past 3 months",
+      Q62 %in% c(3:8) ~ "1",
+      TRUE ~ NA_character_
+    ),
+    sex_drug = case_when(
+      Q63 == 1 ~ "no sex",
+      Q63 == 2 ~ "1",
+      Q63 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    sex_condomn = case_when(
+      Q64 == 1 ~ "no sex",
+      Q64 == 2 ~ "1",
+      Q64 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    HIV_test = case_when(
+      Q85 == 1 ~ 1,
+      Q85 == 2 ~ 0,
+      TRUE ~ NA_real_
+    )
+    )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(   
+    sex_bin = ifelse(QN60 == 1, 1, 0),
+    early_sex = case_when( # Had sexual intercourse for the first time before age 13 years 
+      Q61 == 1 ~ "no sex",
+      Q61 %in% c(2, 3) ~ "1",
+      Q61 >= 4 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_total = case_when(
+      # Had sexual intercourse with four or more persons during their life
+      Q62 == 1 ~ "no sex",
+      Q62 %in% c(5:7) ~ "1",
+      Q62 %in% c(2:4) ~ "0",
+      TRUE ~ NA_character_
+    ),
+    multi_3m = case_when(
+      # had sexual intercourse with at least one person, during the 3 months before the survey
+      Q63 == 1 ~ "no sex entire life",
+      Q63 == 2 ~ "None during past 3 months",
+      Q63 %in% c(3:8) ~ "1",
+      TRUE ~ NA_character_
+    ),
+    sex_drug = case_when(
+      Q64 == 1 ~ "no sex",
+      Q64 == 2 ~ "1",
+      Q64 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    sex_condomn = case_when(
+      Q65 == 1 ~ "no sex",
+      Q65 == 2 ~ "1",
+      Q65 == 3 ~ "0",
+      TRUE ~ NA_character_
+    ),
+    HIV_test = case_when(
+      Q85 == 1 ~ 1,
+      Q85 == 2 ~ 0,
+      TRUE ~ NA_real_
+    )
+    )
+
+#subset 
+name_sex <- c()
+for (i in 1:length(year)) {
+  name_sex <- c(name_sex, paste0("sex", year[i]))
+}
+
+  
+library(dplyr)
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, sex_bin, multi_total, multi_3m, sex_drug, sex_condomn, early_sex, HIV_test))
+
+  assign(name_sex[i], df)
+}
+### combine dataset
+sex<- rbind(sex2015, sex2017, sex2019, sex2021, sex2023)
+
+### maximize sample size
+sex <- sex %>%
+  mutate(
+    sex_bin_re = case_when(
+      # Code as 1 if ANY indicator suggests sexual activity
+      sex_bin == 1 ~ 1,
+      multi_total %in% c("0", "1") ~ 1,
+      multi_3m %in% c("None during past 3 months", "1") ~ 1,
+      sex_drug %in% c("0", "1") ~ 1,
+      sex_condomn %in% c("0", "1") ~ 1,
+      early_sex %in% c("0", "1") ~ 1,
+      
+      # Code as 0 if all available indicators show no sexual activity
+      sex_bin == 0 ~ 0,
+      (multi_total == "no sex" | is.na(multi_total)) &
+      (multi_3m == "no sex entire life" | is.na(multi_3m)) &
+      (sex_drug == "no sex" | is.na(sex_drug)) &
+      (sex_condomn == "no sex" | is.na(sex_condomn)) &
+      (early_sex == "no sex" | is.na(early_sex)) ~ 0,
+      
+      # Missing only if all variables are missing
+      TRUE ~ NA_real_
+    )
+  ) %>%
+  mutate(
+    multi_total_re = case_when(
+      multi_total %in% c("0", "1") ~ multi_total,
+      multi_total == "no sex" ~ "no sex",
+      sex_bin_re == 0 ~ "no sex",
+      TRUE ~ NA_character_
+    ),
+    multi_3m_re = case_when(
+      multi_3m %in% c("None during past 3 months", "1") ~ multi_3m,
+      multi_3m == "no sex entire life" ~ "no sex entire life",
+      sex_bin_re == 0 ~ "no sex entire life",
+      TRUE ~ NA_character_
+    ),
+    sex_drug_re = case_when(
+      sex_drug %in% c("0", "1") ~ sex_drug,
+      sex_drug == "no sex" ~ "no sex",
+      sex_bin_re == 0 ~ "no sex",
+      TRUE ~ NA_character_
+    ),
+    sex_condomn_re = case_when(
+      sex_condomn %in% c("0", "1") ~ sex_condomn,
+      sex_condomn == "no sex" ~ "no sex",
+      sex_bin_re == 0 ~ "no sex",
+      TRUE ~ NA_character_
+    ),
+    
+    # Early sexual initiation
+    early_sex_re = case_when(
+      early_sex %in% c("0", "1") ~ early_sex,
+      early_sex == "no sex" ~ "no sex",
+      sex_bin_re == 0 ~ "no sex",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  mutate(
+    risky_sex = case_when(
+       (multi_3m == "1" | multi_total == "1") & sex_condomn_re == "1" ~ "1",
+      # Not risky: Sexually active but doesn't meet both risk criteria
+      multi_3m == "None during past 3 months" ~"0",
+      multi_total_re == "1" & sex_condomn_re == "0" ~ "0",
+      multi_3m == "no sex entire life" ~ "no sex",
+      multi_total_re == "no sex" ~ "no sex",
+      sex_bin == 0 ~ "no sex",
+      # Missing
+      TRUE ~ NA_character_
+  ),
+    risky_sex_re = case_when(
+      # Risky: Multiple partners AND didn't use condom
+      (multi_3m_re == "1" | multi_total_re == "1") & sex_condomn_re == "1" ~ 1,
+      # Not risky: Sexually active but doesn't meet both risk criteria
+      sex_bin_re == 1 ~ 0,
+      # No sexual activity
+      sex_bin_re == 0 ~ 0,
+      # Missing
+      TRUE ~ NA_real_
+  )
+)
+
+# Missing pattern detect
+sex_no_design <- sex |>
+  dplyr::select(-c(id))
+
+na_percent <- sapply(sex_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+```
+
+## Poor Health
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(   
+    sleep_poor = ifelse(QN85 == 1, 0, 1), # less than 8 hour sleep
+    academic_poor = case_when(
+      Q87 <= 5 & Q87 >= 4 ~ "1", # Mostly D or F
+      Q87 <= 3 ~ "0", # Mostly A to C
+      Q87 >= 6 ~ "No applicable"
+    ),
+    insufficient_breakfast = ifelse(Q75 < 8, 1, 0), # Not everyday breakfast
+    poor_exercise = ifelse(Q76 <= 5, 1, 0) # less than 5 days 60 min per day physical exercise
+    )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(   
+    sleep_poor = ifelse(QN86 == 1, 0, 1), # less than 8 hour sleep
+    insufficient_breakfast = ifelse(Q76 < 8, 1, 0), # Not everyday breakfast
+    poor_exercise = ifelse(Q77 <= 5, 1, 0) # less than 5 days 60 min per day physical exercise
+    )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(   
+    sleep_poor = ifelse(QN88 == 1, 0, 1), # less than 8 hour sleep
+    academic_poor = case_when(
+      Q89 <= 5 & Q87 >= 4 ~ "1", # Mostly D or F
+      Q89 <= 3 ~ "0", # Mostly A to C
+      Q89 >= 6 ~ "No applicable"
+    ),
+    insufficient_breakfast = ifelse(Q77 < 8, 1, 0), # Not everyday breakfast
+    poor_exercise = ifelse(Q78 <= 5, 1, 0) # less than 5 days 60 min per day physical exercise
+    )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(   
+    sleep_poor = ifelse(QN88 == 1, 0, 1), # less than 8 hour sleep
+    academic_poor = case_when(
+      Q89 <= 5 & Q87 >= 4 ~ "1", # Mostly D or F
+      Q89 <= 3 ~ "0", # Mostly A to C
+      Q89 >= 6 ~ "No applicable"
+    ),
+    insufficient_breakfast = ifelse(Q78 < 8, 1, 0), # Not everyday breakfast
+    poor_exercise = ifelse(Q79 <= 5, 1, 0) # less than 5 days 60 min per day physical exercise
+    )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(   
+    sleep_poor = ifelse(QN88 == 1, 0, 1), # less than 8 hour sleep
+    academic_poor = case_when(
+      Q89 <= 5 & Q87 >= 4 ~ "1", # Mostly D or F
+      Q89 <= 3 ~ "0", # Mostly A to C
+      Q89 >= 6 ~ "No applicable"
+    ),
+    insufficient_breakfast = ifelse(Q79 < 8, 1, 0), # Not everyday breakfast
+    poor_exercise = ifelse(Q80 <= 5, 1, 0) # less than 5 days 60 min per day physical exercise
+    )
+
+#subset 
+name_health <- c()
+for (i in 1:length(year)) {
+  name_health <- c(name_health, paste0("health", year[i]))
+}
+
+  
+library(dplyr)
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, sleep_poor, insufficient_breakfast, poor_exercise))
+
+  assign(name_health[i], df)
+}
+### combine dataset
+health<- rbind(health2015, health2017, health2019, health2021, health2023)
+```
+
+## Sexual orientation
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(
+    sex_contact = case_when(Q63 == 2 & female == 0 ~ "hetero sex",
+                            Q63 == 2 & female == 1 ~ "female sex",
+                            Q63 == 3 & female == 0 ~ "male sex",
+                            Q63 == 3 & female == 1 ~ "hetero sex",
+                            Q63 == 4 ~ "bi sex",
+                            Q63 == 1 ~ "No sex"),
+    sex_ori = case_when(Q64 == 1 ~"Heterosexual",
+                        Q64 == 2 & female == 1 ~ "Les",
+                        Q64 == 2 & female == 0 ~ "Gay",
+                        Q64 == 3 ~ "Bisexual",
+                        Q64 == 5 ~ "Other")
+  )
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(
+    sex_contact = case_when(Q64 == 2 & female == 0 ~ "hetero sex",
+                            Q64 == 2 & female == 1 ~ "female sex",
+                            Q64 == 3 & female == 0 ~ "male sex",
+                            Q64 == 3 & female == 1 ~ "hetero sex",
+                            Q64 == 4 ~ "bi sex",
+                            Q64 == 1 ~ "No sex"),
+    sex_ori = case_when(Q65 == 1 ~"Heterosexual",
+                        Q65 == 2 & female == 1 ~ "Les",
+                        Q65 == 2 & female == 0 ~ "Gay",
+                        Q65 == 3 ~ "Bisexual",
+                        Q65 == 5 ~ "Other")
+  )
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(
+    sex_contact = case_when(Q65 == 2 & female == 0 ~ "hetero sex",
+                            Q65 == 2 & female == 1 ~ "female sex",
+                            Q65 == 3 & female == 0 ~ "male sex",
+                            Q65 == 3 & female == 1 ~ "hetero sex",
+                            Q65 == 4 ~ "bi sex",
+                            Q65 == 1 ~ "No sex"),
+    sex_ori = case_when(Q66 == 1 ~"Heterosexual",
+                        Q66 == 2 & female == 1 ~ "Les",
+                        Q66 == 2 & female == 0 ~ "Gay",
+                        Q66 == 3 ~ "Bisexual",
+                        Q66 == 4 ~ "Other")
+  )
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(
+    sex_contact = case_when(Q66 == 2 & female == 0 ~ "hetero sex",
+                            Q66 == 2 & female == 1 ~ "female sex",
+                            Q66 == 3 & female == 0 ~ "male sex",
+                            Q66 == 3 & female == 1 ~ "hetero sex",
+                            Q66 == 4 ~ "bi sex",
+                            Q66 == 1 ~ "No sex"),
+    sex_ori = case_when(Q67 == 1 ~"Heterosexual",
+                        Q67 == 2 & female == 1 ~ "Les",
+                        Q67 == 2 & female == 0 ~ "Gay",
+                        Q67 == 3 ~ "Bisexual",
+                        Q67 == 4 ~ "Other")
+  )
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(
+    sex_contact = case_when(Q67 == 2 & female == 0 ~ "hetero sex",
+                            Q67 == 2 & female == 1 ~ "female sex",
+                            Q67 == 3 & female == 0 ~ "male sex",
+                            Q67 == 3 & female == 1 ~ "hetero sex",
+                            Q67 == 4 ~ "bi sex",
+                            Q67 == 1 ~ "No sex"),
+    sex_ori = case_when(Q68 == 1 ~"Heterosexual",
+                        Q68 == 2 & female == 1 ~ "Les",
+                        Q68 == 2 & female == 0 ~ "Gay",
+                        Q68 == 3 ~ "Bisexual",
+                        Q68 == 4 ~ "Other")
+  )
+
+#subset 
+name_ori <- c()
+for (i in 1:length(year)) {
+  name_ori <- c(name_ori, paste0("ori", year[i]))
+}
+
+  
+library(dplyr)
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),
+    select = c(id, sex_ori, sex_contact))
+
+  assign(name_ori[i], df)
+}
+### combine dataset
+ori<- rbind(ori2015, ori2017, ori2019, ori2021, ori2023)
+
+ori <- ori %>%
+  mutate(sex_ori_re = ifelse(sex_ori == "Gay" | sex_ori == "Les", "Homosexual", sex_ori),
+         sex_contact_re = ifelse(sex_contact == "male sex" | sex_contact == "female sex", "homo sex", sex_contact))
+```
+
+## Suicide 12month
+
+```{r}
+yrbs2023 <- yrbs2023 %>%
+  mutate(hopeless = ifelse(Q25 == 1, 1, 0),
+         sui_idea = ifelse(Q26 == 1, 1, 0),
+         sui_plan = ifelse(Q27 == 1, 1, 0),
+         sui_attpt = ifelse(Q28 >= 2, 1, 0),
+         sui_injry = ifelse(Q29 == 2, 1, 0),
+         sui_fre = Q28 -1)
+
+yrbs2021 <- yrbs2021 %>%
+  mutate(hopeless = ifelse(Q25 == 1, 1, 0),
+         sui_idea = ifelse(Q26 == 1, 1, 0),
+         sui_plan = ifelse(Q27 == 1, 1, 0),
+         sui_attpt = ifelse(Q28 >= 2, 1, 0),
+         sui_injry = ifelse(Q29 == 2, 1, 0),
+         sui_fre = Q28 -1)
+
+yrbs2019 <- yrbs2019 %>%
+  mutate(hopeless = ifelse(Q25 == 1, 1, 0),
+         sui_idea = ifelse(Q26==1, 1, 0),
+         sui_plan = ifelse(Q27==1, 1, 0),
+         sui_attpt = ifelse(Q28>=2 & Q28<=5, 1, 0),
+         sui_injry = ifelse(Q29==2, 1, 0),
+         sui_fre = Q28-1)
+
+yrbs2017 <- yrbs2017 %>%
+  mutate(hopeless = ifelse(Q25 == 1, 1, 0),
+         sui_idea = ifelse(Q26==1, 1, 0),
+         sui_plan = ifelse(Q27==1, 1, 0),
+         sui_attpt = ifelse(Q28>=2 & Q28<=5, 1, 0),
+         sui_injry = ifelse(Q29==2, 1, 0),
+         sui_fre = Q28-1)
+
+yrbs2015 <- yrbs2015 %>%
+  mutate(hopeless = ifelse(Q26 == 1, 1, 0),
+         sui_idea = ifelse(Q27==1, 1, 0),
+         sui_plan = ifelse(Q28==1, 1, 0),
+         sui_attpt = ifelse(Q29>=2 & Q29<=5, 1, 0),
+         sui_injry = ifelse(Q30==2, 1, 0),
+         sui_fre = Q29-1) 
+
+#subset
+name_sui <- c()
+for (i in 1:length(year)) {
+  name_sui <- c(name_sui, paste0("sui", year[i]))
+}
+
+for (i in 1:length(year)) {
+  df <- subset(get(name[i]),  
+    select = c(id, weight, psu,stratum, sui_fre, sui_idea, sui_plan, sui_attpt, sui_injry, hopeless))
+
+  assign(name_sui[i], df)
+}
+
+### combine dataset
+sui <- rbind(sui2015, sui2017, sui2019, sui2021, sui2023)
+```
+
+## Combine data
+
+```{r}
+total <- data.frame(sui)
+
+test <- merge(sui, sex, by = "id")
+test <- merge(test, demo, by = "id")
+test <- merge(test, victim, by = "id")
+test <- merge(test, fight, by = "id")
+test <- merge(test, smoke, by = "id")
+test <- merge(test, drink, by = "id")
+test <- merge(test, mari, by = "id")
+test <- merge(test, drug, by = "id")
+test <- merge(test, ori, by = "id")
+test <- merge(test, health, by = "id")
+
+name_dat <- c("demo", "victim", "fight", "smoke", "drink", "mari", "drug", "sex", "ori", "health")
+
+for (i in 1:length(name_dat)){
+  df <- get(name_dat[i])
+  total <- merge(total, df, by = "id")
+}
+
+# recode 
+#total_re <- total %>%
+  #mutate(
+    #phy_victim_total = rowSums(across(threat_school + date_phy + bullied + bullied_elec)),
+    #sex_victim_total = rowSums(across(force_sex + sex_vio + date_sex))
+         #)
+
+```
+
+# Complete Case Analysis
+
+## Descripitve Analysis
+
+```{r message=FALSE}
+# Summary of systematic missing and random missing
+
+library(gtsummary)
+
+final <- total %>%
+  select(id, weight, psu, stratum, 
+         sex_ori_re,
+         sui_idea, sui_plan, sui_attpt, hopeless, 
+         year, age, female, race, grade, bodyweight, 
+         threat_school, date_phy_re, bullied, bullied_elec,
+         force_sex, sex_vio, date_sex_re,
+         phy_fight_3, weapon_school, seatbelt_nouse, ride_drinkdrive,
+         ride_drink, ride_text, 
+         smoke_ever_bin, smokeless_30d_bin, cigar_30d_bin, evapor_ever_bin, smoke_30d_bin, 
+         evapor_30d_bin, smoke_nostop, smoke_before_13,
+         drink_30d_bin, binge_30d_bin, # drink_before_13,
+         mari_ever_bin, mari_30d_bin,
+         pre_ever_bin, coca_ever_bin, inhal_ever_bin, heroin_ever_bin, meth_ever_bin, 
+         ecst_ever_bin, inject_ever_bin, 
+         sex_bin, early_sex, sex_drug, risky_sex, HIV_test,
+         sleep_poor, insufficient_breakfast, poor_exercise
+         ) %>%
+  mutate(
+    sex_ori_final = ifelse(sex_ori_re == "Other", "Unsure", sex_ori_re)
+  ) %>%
+  mutate(
+    sex_ori_final = factor(sex_ori_final, levels = c("Heterosexual", "Bisexual", "Homosexual", "Unsure")),
+    race = factor(race, levels = c("White", 
+                                   "Black", 
+                                   "Hispanic", 
+                                   "Asian", 
+                                  "American Indian/Alaskan Native", 
+                                  "Native Hawaiian or Other Pacific Islander", 
+                                  "Multiple")),
+    bodyweight = factor(bodyweight, 
+                        levels = c("underweight", 
+                                   "healthyweight",
+                                   "overweight", 
+                                   "obesity")),
+    age_re = case_when(
+      age == 1 ~ "13 years old",
+      age == 2 ~ "14 years old",
+      age == 3 ~ "15 years old",
+      age == 4 ~ "16 years old",
+      age == 5 ~ "17 years old",
+      age == 6 ~ "18 years old"
+    ),
+    grade_re = case_when(
+      grade == 0 ~ "not graded",
+      grade == 1 ~ "9 th",
+      grade == 2 ~ "10 th",
+      grade == 3 ~ "11 th",
+      grade == 4 ~ "12 th"
+    ),
+    year_re = case_when(
+      year == 2015 ~ "year 2015",
+      year == 2017 ~ "year 2017",
+      year == 2019 ~ "year 2019",
+      year == 2021 ~ "year 2021",
+      year == 2023 ~ "year 2023"
+    )
+  ) %>%
+  mutate(
+    grade_re = factor(grade_re, 
+                      levels = c("not graded", 
+                                 "9 th", 
+                                 "10 th", 
+                                 "11 th", 
+                                 "12 th"))
+  ) %>%
+  select(-c(age, year, grade))
+
+# Missing pattern design
+final_no_design <- final |>
+  dplyr::select(-c(id, weight, psu, stratum))
+na_percent <- sapply(final_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+
+final_na <- na.omit(final)
+
+final_na <- final_na %>%
+  mutate(date_phy_full0 = ifelse(date_phy_re == "no dating", "0", date_phy_re),
+         date_sex_full0 = ifelse(date_sex_re == "no dating", "0", date_sex_re)) %>%
+  mutate(date_phy_full0 = as.numeric(date_phy_full0),
+         date_sex_full0 = as.numeric(date_sex_full0)
+         ) %>%
+  mutate(
+    victim_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec, force_sex, sex_vio, date_sex_full0)), na.rm = TRUE),
+    phy_vic_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec)), na.rm = TRUE),
+    sex_vic_total = rowSums(across(c(force_sex, sex_vio, date_sex_full0)), na.rm = TRUE)
+  )
+
+prop.table(table(final_na$sex_ori_final))
+prop.table(table(final_na$age_re))
+prop.table(table(final_na$grade_re))
+prop.table(table(final_na$race))
+prop.table(table(final_na$female))
+
+# Summary table
+summary_table <- final_na %>%
+  select(-c(id, weight, psu, stratum, sex_ori_re)) %>%
+  tbl_summary(
+    by = sex_ori_final, 
+    digits = list(
+      all_continuous() ~ 2, # Show 2 digits for means/medians of continuous variables
+      all_categorical() ~ c(0, 2)
+    )
+  ) %>%
+  add_overall() 
+
+summary_table
+
+library(psych)
+describe(final_na)
+```
+
+## Missing Pattern Detection
+
+```{r}
+# Imputation
+library(mice)
+library(naniar)
+library(finalfit)
+
+final %>%
+  select(-c(id, weight, psu, stratum)) %>%
+  slice_sample(n = 10000) %>%
+  vis_miss()
+# The overall missing rate is 10%. but the missing is not at random given high missingness in dating violence victimization, risky sex behaviors and so on. 
+
+# All eligible sample should be people who answer suicidality and sexual minorities. 
+
+dependent = "sui_attpt" # The variable with high missingness
+explanatory = c("age_re", "female", "sex_ori_final", "race", "hopeless", "threat_school", "date_phy_re",
+                "bullied", "bullied_elec",
+                "force_sex", "sex_vio", "date_sex_re")
+
+final %>% 
+  missing_compare(dependent, explanatory)
+
+dependent = "sui_plan" # The variable with high missingness
+final %>% 
+  missing_compare(dependent, explanatory)
+
+dependent = "sui_idea" # The variable with high missingness
+final %>% 
+  missing_compare(dependent, explanatory)
+
+# Significant difference is detected by showing that individuals who skipped the dependent variables are more likely sexual minorities, victim suffered, no-White, and higher hopelessness. 
+
+```
+
+## Propensity score calculation
+
+## Weight Calculation
+
+```{r}
+# Sex Orientation Simple
+ps_formula <- sex_ori_final ~ year_re + age_re + female + race + grade_re + bodyweight + 
+         phy_fight_3 + weapon_school + seatbelt_nouse + ride_drinkdrive + ride_drink + ride_text +
+         smoke_ever_bin + smokeless_30d_bin + cigar_30d_bin + evapor_ever_bin + smoke_30d_bin + evapor_30d_bin + smoke_nostop + smoke_before_13 +
+         drink_30d_bin + binge_30d_bin +
+         mari_ever_bin + mari_30d_bin + 
+         pre_ever_bin + coca_ever_bin + inhal_ever_bin + heroin_ever_bin + meth_ever_bin + 
+         ecst_ever_bin + inject_ever_bin + 
+         sex_bin + early_sex + sex_drug + risky_sex + HIV_test +
+        sleep_poor + insufficient_breakfast + poor_exercise
+
+
+final_na$survey.weight <- final_na$weight
+
+balance_check <- SumStat_SW(
+    ps.formula = ps_formula,
+    data = final_na,
+    weight = c("IPW","overlap","treated","entropy","matching"),
+    trtgrp = "Heterosexual",
+    survey.indicator = TRUE,
+    svywtname = "survey.weight",  
+    survey.design = "Independent"
+)
+
+
+dignose_plot <- plot(balance_check, type = "hist")
+plot(balance_check, metric = "ASD")
+
+summary(balance_check, weighted.var = TRUE, metric = "ASD")
+
+
+suiidea <- PSweight(ps.formula = ps_formula,yname = 'sui_idea',data = final_na,weight = 'overlap')
+suiplan <- PSweight(ps.formula = ps_formula,yname = 'sui_plan',data = final_na,weight = 'overlap')
+suiattpt <- PSweight(ps.formula = ps_formula,yname = 'sui_attpt',data = final_na,weight = 'overlap')
+victimtotal <- PSweight(ps.formula = ps_formula,yname = 'victim_total',data = final_na,weight = 'overlap')
+hopeless <- PSweight(ps.formula = ps_formula,yname = 'hopeless',data = final_na,weight = 'overlap')
+phyvictim <- PSweight(ps.formula = ps_formula,yname = 'phy_vic_total',data = final_na,weight = 'overlap')
+sexvictim <- PSweight(ps.formula = ps_formula,yname = 'sex_vic_total',data = final_na,weight = 'overlap')
+
+summary(suiidea)
+summary(suiplan)
+summary(suiattpt)
+summary(victimtotal)
+summary(hopeless)
+summary(phyvictim)
+summary(sexvictim)
+
+matched_data <- final_na %>%
+  mutate(psweight = balance_check$ps.weights$overlap)
+  
+
+library(survey)
+design <- svydesign(ids = ~psu, weights = ~weight*psweight, data = matched_data, strata = ~stratum, nest = TRUE)
+
+mod1 <- svyglm(
+  sui_idea ~ sex_ori_final * victim_total + sex_ori_final*hopeless,
+  design = design,
+  family = quasibinomial()
+)
+mod2 <- svyglm(
+  sui_plan ~ sex_ori_final * victim_total + sex_ori_final*hopeless,
+  design = design,
+  family = quasibinomial()
+)
+mod3 <- svyglm(
+  sui_attpt ~ sex_ori_final * victim_total + sex_ori_final*hopeless,
+  design = design,
+  family = quasibinomial()
+)
+
+summary(mod1)
+summary(mod2)
+summary(mod3)
+```
+
+# Robustness
+
+## Divide Victimization
+
+```{r}
+mod4 <- svyglm(
+  sui_idea ~ sex_ori_final * phy_vic_total + sex_ori_final * sex_vic_total + sex_ori_final*hopeless,
+  design = design,
+  family = quasibinomial()
+)
+mod5 <- svyglm(
+  sui_plan ~ sex_ori_final * phy_vic_total + sex_ori_final * sex_vic_total + sex_ori_final*hopeless,
+  design = design,
+  family = quasibinomial()
+)
+mod6 <- svyglm(
+  sui_attpt ~ sex_ori_final * phy_vic_total + sex_ori_final * sex_vic_total + sex_ori_final*hopeless,
+  design = design,
+  family = quasibinomial()
+)
+
+summary(mod4)
+summary(mod5)
+summary(mod6)
+```
+
+## Using Unweighted regression
+
+```{r}
+design <- svydesign(ids = ~psu, weights = ~weight, data = final_na, strata = ~stratum, nest = TRUE)
+
+mod7 <- svyglm(
+  sui_idea ~ sex_ori_final * victim_total + sex_ori_final*hopeless + year_re + age_re + female + race + grade_re + bodyweight + 
+         phy_fight_3 + weapon_school + seatbelt_nouse + ride_drinkdrive + ride_drink + ride_text +
+         smoke_ever_bin + smokeless_30d_bin + cigar_30d_bin + evapor_ever_bin + smoke_30d_bin + evapor_30d_bin + smoke_nostop + smoke_before_13 +
+         drink_30d_bin + binge_30d_bin  +
+         mari_ever_bin + mari_30d_bin + 
+         pre_ever_bin + coca_ever_bin + inhal_ever_bin + heroin_ever_bin + meth_ever_bin + 
+         ecst_ever_bin + inject_ever_bin + 
+         sex_bin + early_sex + sex_drug + risky_sex + HIV_test +
+        sleep_poor + insufficient_breakfast + poor_exercise,
+  design = design,
+  family = quasibinomial()
+)
+mod8 <- svyglm(
+  sui_plan ~ sex_ori_final * victim_total + sex_ori_final*hopeless + year_re + age_re + female + race + grade_re + bodyweight + 
+         phy_fight_3 + weapon_school + seatbelt_nouse + ride_drinkdrive + ride_drink + ride_text +
+         smoke_ever_bin + smokeless_30d_bin + cigar_30d_bin + evapor_ever_bin + smoke_30d_bin + evapor_30d_bin + smoke_nostop + smoke_before_13 +
+         drink_30d_bin + binge_30d_bin  +
+         mari_ever_bin + mari_30d_bin + 
+         pre_ever_bin + coca_ever_bin + inhal_ever_bin + heroin_ever_bin + meth_ever_bin + 
+         ecst_ever_bin + inject_ever_bin + 
+         sex_bin + early_sex + sex_drug + risky_sex + HIV_test +
+        sleep_poor + insufficient_breakfast + poor_exercise,
+  design = design,
+  family = quasibinomial()
+)
+mod9 <- svyglm(
+  sui_attpt ~ sex_ori_final * victim_total + sex_ori_final*hopeless + year_re + age_re + female + race + grade_re + bodyweight + 
+         phy_fight_3 + weapon_school + seatbelt_nouse + ride_drinkdrive + ride_drink + ride_text +
+         smoke_ever_bin + smokeless_30d_bin + cigar_30d_bin + evapor_ever_bin + smoke_30d_bin + evapor_30d_bin + smoke_nostop + smoke_before_13 +
+         drink_30d_bin + binge_30d_bin  +
+         mari_ever_bin + mari_30d_bin + 
+         pre_ever_bin + coca_ever_bin + inhal_ever_bin + heroin_ever_bin + meth_ever_bin + 
+         ecst_ever_bin + inject_ever_bin + 
+         sex_bin + early_sex + sex_drug + risky_sex + HIV_test +
+        sleep_poor + insufficient_breakfast + poor_exercise,
+  design = design,
+  family = quasibinomial()
+)
+
+summary(mod7)
+summary(mod8)
+summary(mod9)
+```
+
+## Add Transgender
+
+```{r}
+trans23 <- yrbs2023 %>%
+  mutate(transgender = ifelse(Q65 == 2, 1, 0)) %>%
+  select(id, transgender)
+
+final_trans <- merge(final, trans23, by = "id")
+final_na_trans <- final_trans %>%
+  mutate(ori_trans = case_when(transgender == 1 ~ "Transgender",
+                               sex_ori_final == "Heterosexual" ~ "Heterosexual",
+                               sex_ori_final == "Bisexual" ~ "Bisexual",
+                               sex_ori_final == "Homosexual" ~ "Homosexual",
+                               sex_ori_final == "Unsure" ~ "Unsure",
+                               TRUE ~ NA_character_)
+         ) %>%
+  mutate(ori_trans = factor(ori_trans, levels = c("Heterosexual", "Bisexual", "Homosexual", "Unsure", "Transgender"))) %>%
+  select(-c(transgender, sex_ori_re, sex_ori_final)) %>%
+  na.omit()
+
+# Sex Orientation Simple
+ps_formula <- ori_trans ~  age_re + female + race + grade_re + bodyweight + 
+         phy_fight_3 + weapon_school + seatbelt_nouse + ride_drinkdrive + ride_drink + ride_text +
+         smoke_ever_bin + smokeless_30d_bin + cigar_30d_bin + evapor_ever_bin + smoke_30d_bin + evapor_30d_bin + smoke_nostop + smoke_before_13 +
+         drink_30d_bin + binge_30d_bin + 
+         mari_ever_bin + mari_30d_bin + 
+         pre_ever_bin + coca_ever_bin + inhal_ever_bin + heroin_ever_bin + meth_ever_bin + 
+         ecst_ever_bin + inject_ever_bin + 
+         sex_bin + early_sex + sex_drug + risky_sex + HIV_test +
+        sleep_poor + insufficient_breakfast + poor_exercise
+
+# Summary table
+summary_table <- final_na_trans %>%
+  select(-c(id, weight, psu, stratum)) %>%
+  tbl_summary(
+    by = ori_trans, 
+    digits = list(
+      all_continuous() ~ 2, # Show 2 digits for means/medians of continuous variables
+      all_categorical() ~ c(0, 2)
+    )
+  ) %>%
+  add_overall() 
+
+summary_table
+
+balance_check <- SumStat(
+  ps.formula = ps_formula,
+  data = final_na_trans,
+  weight = c("IPW","overlap","treated","entropy","matching"),
+  trtgrp = "Heterosexual"
+)
+
+
+plot(balance_check, type = "hist")
+plot(balance_check, metric = "ASD")
+
+summary(balance_check, weighted.var = TRUE, metric = "ASD")
+
+
+matched_data <- final_na_trans %>%
+  mutate(psweight = balance_check$ps.weights$overlap) %>%
+  mutate(date_phy_full0 = ifelse(date_phy_re == "no dating", "0", date_phy_re),
+         date_sex_full0 = ifelse(date_sex_re == "no dating", "0", date_sex_re)) %>%
+  mutate(date_phy_full0 = as.numeric(date_phy_full0),
+         date_sex_full0 = as.numeric(date_sex_full0)
+         ) %>%
+  mutate(
+    victim_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec, force_sex, sex_vio, date_sex_full0)), na.rm = TRUE),
+    phy_vic_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec)), na.rm = TRUE),
+    sex_vic_total = rowSums(across(c(force_sex, sex_vio, date_sex_full0)), na.rm = TRUE)
+  )
+
+library(survey)
+options(survey.lonely.psu = "adjust") 
+
+design <- svydesign(ids = ~psu, weights = ~weight*psweight, data = matched_data, strata = ~stratum, nest = TRUE)
+
+
+mod1 <- svyglm(
+  sui_idea ~ ori_trans * victim_total + ori_trans * hopeless,
+  design = design,
+  family = quasibinomial()
+)
+mod2 <- svyglm(
+  sui_plan ~ ori_trans * victim_total + ori_trans * hopeless,
+  design = design,
+  family = quasibinomial()
+)
+mod3 <- svyglm(
+  sui_attpt ~ ori_trans * victim_total + ori_trans * hopeless,
+  design = design,
+  family = quasibinomial()
+)
+
+summary(mod1)
+summary(mod2)
+summary(mod3)
+```
+
+# Sensitivity Check
+
+```{r}
+# Step 1: Filter only on exposure and outcomes (same as complete case for these)
+final_mpa <- final %>%
+  select(-sex_ori_re) %>%
+  filter(!is.na(sex_ori_final) & !is.na(sui_idea) & !is.na(sui_plan) & !is.na(sui_attpt)) %>%
+  mutate(date_phy_full0 = ifelse(date_phy_re == "no dating", "0", date_phy_re),
+         date_sex_full0 = ifelse(date_sex_re == "no dating", "0", date_sex_re)) %>%
+  mutate(date_phy_full0 = as.numeric(date_phy_full0),
+         date_sex_full0 = as.numeric(date_sex_full0)
+         ) %>%
+  mutate(
+    victim_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec, force_sex, sex_vio, date_sex_full0)), na.rm = TRUE),
+    phy_vic_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec)), na.rm = TRUE),
+    sex_vic_total = rowSums(across(c(force_sex, sex_vio, date_sex_full0)), na.rm = TRUE)
+  )
+```
+
+## multiple imputation
+
+### Primary imputation
+
+```{r message=FALSE, echo = FALSE}
+
+# List of variables to recode
+vars_to_recode <- c("ride_drink", "ride_text", "smoke_nostop", 
+                    "smoke_before_13", "early_sex", "sex_drug", "risky_sex")
+
+# Loop through each variable
+for (var in vars_to_recode) {
+  final_mpa[[var]] <- ifelse(is.na(final_mpa[[var]]), NA, # <--- Change this to final_mpa_slice
+                                   ifelse(final_mpa[[var]] == "1", 1, 0)) # <--- And this
+}
+
+final_mpa <- final_mpa %>%
+  mutate(age_re = case_when(
+    age_re == "13 years old" ~ 1,
+    age_re == "14 years old" ~ 2,
+    age_re == "15 years old" ~ 3,
+    age_re == "16 years old" ~ 4,
+    age_re == "17 years old" ~ 5,
+    age_re == "18 years old" ~ 6
+  ))
+
+# ============================================================================
+# STEP 1: FIX YOUR COVARIATE LIST (ADD MISSING VARIABLES)
+# ============================================================================
+
+all_covariates <- c(
+  # Demographics
+  "female", "age_re", "grade_re", "race", "year_re",
+  
+  # Risk-seeking
+  "weapon_school", "phy_fight_3", "seatbelt_nouse", 
+  "ride_drinkdrive", "ride_drink", "ride_text",  # ← FIX: Added these
+  
+  # Substance Use
+  "smoke_ever_bin", "smokeless_30d_bin", "cigar_30d_bin", 
+  "evapor_ever_bin", "smoke_30d_bin", "evapor_30d_bin", 
+  "smoke_nostop", "smoke_before_13",  # ← FIX: Added these
+  "drink_30d_bin", "binge_30d_bin", 
+  "mari_ever_bin", "mari_30d_bin", 
+  "pre_ever_bin", "coca_ever_bin", "inhal_ever_bin", 
+  "heroin_ever_bin", "meth_ever_bin", "ecst_ever_bin", "inject_ever_bin",
+  
+  # Sexual Risk
+  "sex_bin", "early_sex", "sex_drug", "risky_sex",  # ← FIX: Added these
+  
+  # Health
+  "HIV_test", "sleep_poor", "insufficient_breakfast", 
+  "poor_exercise", "bodyweight"
+)
+
+key_indicators <- c(
+  "threat_school", "date_phy_full0", "bullied", "bullied_elec",
+  "force_sex", "sex_vio", "date_sex_full0", "hopeless"
+)
+
+# ============================================================================
+# STEP 2: RE-RUN MICE WITH COMPLETE VARIABLE LIST
+# ============================================================================
+
+impute_data <- final_mpa %>%
+  select(
+    id, stratum, weight,
+    sui_idea, sui_plan, sui_attpt,
+    sex_ori_final,
+    all_of(key_indicators),
+    all_of(all_covariates)
+  )
+
+# Check what's missing
+cat("Missing data summary:\n")
+missing_summary <- data.frame(
+  variable = names(impute_data),
+  n_missing = colSums(is.na(impute_data)),
+  pct_missing = round(colMeans(is.na(impute_data)) * 100, 2)
+) %>%
+  filter(n_missing > 0) %>%
+  arrange(desc(pct_missing))
+
+print(missing_summary)
+
+# Initialize mice
+init_methods <- mice(impute_data, maxit = 0)
+impute_methods <- init_methods$method
+
+# Don't impute these
+impute_methods[c("id", "stratum", "weight", "sui_idea", "sui_plan", 
+                 "sui_attpt", "sex_ori_final")] <- ""
+
+# Check
+cat("\nVariables to be imputed:\n")
+print(names(impute_methods)[impute_methods != ""])
+
+# Predictor matrix
+pred_matrix <- quickpred(
+  impute_data,
+  mincor = 0.1,
+  minpuc = 0.25,
+  exclude = c("id", "stratum")
+)
+
+# Don't let outcomes predict each other
+pred_matrix["sui_idea", c("sui_plan", "sui_attpt")] <- 0
+pred_matrix["sui_plan", c("sui_idea", "sui_attpt")] <- 0
+pred_matrix["sui_attpt", c("sui_idea", "sui_plan")] <- 0
+pred_matrix[, "weight"] <- 0
+
+# RUN MICE
+cat("\n=== STARTING IMPUTATION ===\n")
+set.seed(123)
+
+imp <- mice(
+  impute_data,
+  m = 50,
+  maxit = 5,
+  method = "pmm",
+  predictorMatrix = pred_matrix,
+  seed = 123,
+  printFlag = TRUE
+)
+
+saveRDS(imp, "mice_imputation_20m_5maxit_COMPLETE.rds")
+cat("Imputation complete and saved!\n")
+```
+
+### Imputation checking
+
+```{r}
+library(mice)
+
+# Load your imputation object
+imp <- readRDS("mice_imputation_20m_5maxit_COMPLETE.rds")
+
+# Check what was actually imputed
+imputed_data <- complete(imp, 1)
+
+# ============================================================================
+# DIAGNOSTIC 1: Which variables still have missing data?
+# ============================================================================
+
+vars_with_missing <- names(which(colSums(is.na(imputed_data)) > 0))
+
+cat("Variables still missing after imputation:\n")
+print(vars_with_missing)
+
+cat("\nMissing counts:\n")
+print(colSums(is.na(imputed_data))[vars_with_missing])
+
+```
+
+### Victimization score with imputation
+
+```{r}
+library(dplyr)
+library(mice)
+
+# 2a. Extract all imputations in long format
+imp_long <- complete(imp, action = "long", include = TRUE)
+
+# 2b. Create the components and victim_total in the long data
+imp_long <- imp_long %>%
+  mutate(
+    # recode "no dating" to 0, keep other numeric values
+    date_phy_full0 = ifelse(date_phy_full0 == "no dating", "0", as.character(date_phy_full0)),
+    date_sex_full0 = ifelse(date_sex_full0 == "no dating", "0", as.character(date_sex_full0))
+  ) %>%
+  mutate(
+    date_phy_full0 = as.numeric(date_phy_full0),
+    date_sex_full0 = as.numeric(date_sex_full0)
+  ) %>%
+  mutate(
+    victim_total = rowSums(across(c(
+      threat_school,
+      date_phy_full0,
+      bullied,
+      bullied_elec,
+      force_sex,
+      sex_vio,
+      date_sex_full0
+    )), na.rm = TRUE)
+  )
+
+# 2c. Convert back to a mids object
+imp2 <- as.mids(imp_long)
+```
+
+### Weighted with imputation
+
+```{r}
+library(mice)
+library(MatchThem)
+library(WeightIt)
+library(cobalt)
+
+ps_formula <- sex_ori_final ~ year_re + age_re + female + race + grade_re + bodyweight + 
+         phy_fight_3 + weapon_school + seatbelt_nouse + ride_drinkdrive + ride_drink + ride_text +
+         smoke_ever_bin + smokeless_30d_bin + cigar_30d_bin + evapor_ever_bin + smoke_30d_bin + evapor_30d_bin + smoke_nostop + smoke_before_13 +
+         drink_30d_bin + binge_30d_bin +
+         mari_ever_bin + mari_30d_bin + 
+         pre_ever_bin + coca_ever_bin + inhal_ever_bin + heroin_ever_bin + meth_ever_bin + 
+         ecst_ever_bin + inject_ever_bin + 
+         sex_bin + early_sex + sex_drug + risky_sex + HIV_test +
+        sleep_poor + insufficient_breakfast + poor_exercise
+
+# 1. Generate overlap weights (ATO) incorporating survey weights
+# s.weights is passed directly to WeightIt
+w.out <- weightthem(ps_formula,
+                    datasets = imp2,         # your mice object
+                    approach = "within",
+                    method = "glm",
+                    estimand = "ATO",
+                    s.weights = "weight") # Name of the survey weight variable
+
+# 2. Check balance
+# The balance check will account for the survey weights
+bal.tab(w.out, stats = c("m", "ks"), un = TRUE)
+
+
+
+
+```
+
+### Pooled Results
+
+```{r}
+# 3. Fit outcome model
+# glmweightit will automatically use the combined weights (ATO * survey weights)
+fit1 <- with(
+  w.out,
+  glm_weightit(
+    sui_idea ~ sex_ori_final * victim_total + sex_ori_final * hopeless + stratum,
+    family = quasibinomial(),
+    cluster = ~ id   # your PSU variable is 'id'
+  )
+)
+
+fit2 <- with(
+  w.out,
+  glm_weightit(
+    sui_plan ~ sex_ori_final * victim_total + sex_ori_final * hopeless + stratum,
+    family = quasibinomial(),
+    cluster = ~ id   # your PSU variable is 'id'
+  )
+)
+
+fit3 <- with(
+  w.out,
+  glm_weightit(
+    sui_attpt ~ sex_ori_final * victim_total + sex_ori_final * hopeless + stratum,
+    family = quasibinomial(),
+    cluster = ~ id   # your PSU variable is 'id'
+  )
+)
+
+# 4. Pool results
+results1 <- pool(fit1)
+summary(results1)
+results2 <- pool(fit2)
+summary(results2)
+results3 <- pool(fit3)
+summary(results3)
+```
+
+## Logical Imputation
+
+```{r}
+# For logical imputation, get the maximum sample size
+final_logical <- total %>%
+select(id, weight, psu, stratum, 
+         sex_ori_re,
+         sui_idea, sui_plan, sui_attpt, hopeless, 
+         year, age, female, race, grade, bodyweight, 
+         threat_school, date_phy_struc_re1, bullied, bullied_elec,
+         force_sex, sex_vio, date_sex_struc_re1,
+         phy_fight_3, weapon_school, seatbelt_nouse, ride_drinkdrive,
+         ride_drink, ride_text, 
+         smoke_ever_bin_re, smokeless_30d_bin, cigar_30d_bin, evapor_ever_bin_re, smoke_30d_bin_re, 
+         evapor_30d_bin_re, smoke_nostop_re, smoke_before_13_re,
+         drink_30d_bin_re, binge_30d_bin_re, # drink_before_13,
+         mari_ever_bin_re, mari_30d_bin_re,
+         pre_ever_bin, coca_ever_bin, inhal_ever_bin, heroin_ever_bin, meth_ever_bin, 
+         ecst_ever_bin, inject_ever_bin, 
+         sex_bin_re, early_sex_re, sex_drug, risky_sex_re, HIV_test,
+         sleep_poor, insufficient_breakfast, poor_exercise
+         ) %>%
+  mutate(
+    sex_ori_final = ifelse(sex_ori_re == "Other", "Unsure", sex_ori_re)
+  ) %>%
+  mutate(
+    sex_ori_final = factor(sex_ori_final, levels = c("Heterosexual", "Bisexual", "Homosexual", "Unsure")),
+    race = factor(race, levels = c("White", 
+                                   "Black", 
+                                   "Hispanic", 
+                                   "Asian", 
+                                  "American Indian/Alaskan Native", 
+                                  "Native Hawaiian or Other Pacific Islander", 
+                                  "Multiple")),
+    bodyweight = factor(bodyweight, 
+                        levels = c("underweight", 
+                                   "healthyweight",
+                                   "overweight", 
+                                   "obesity")),
+    age_re = case_when(
+      age == 1 ~ "13 years old",
+      age == 2 ~ "14 years old",
+      age == 3 ~ "15 years old",
+      age == 4 ~ "16 years old",
+      age == 5 ~ "17 years old",
+      age == 6 ~ "18 years old"
+    ),
+    grade_re = case_when(
+      grade == 0 ~ "not graded",
+      grade == 1 ~ "9 th",
+      grade == 2 ~ "10 th",
+      grade == 3 ~ "11 th",
+      grade == 4 ~ "12 th"
+    ),
+    year_re = case_when(
+      year == 2015 ~ "year 2015",
+      year == 2017 ~ "year 2017",
+      year == 2019 ~ "year 2019",
+      year == 2021 ~ "year 2021",
+      year == 2023 ~ "year 2023"
+    )
+  ) %>%
+  mutate(
+    grade_re = factor(grade_re, 
+                      levels = c("not graded", 
+                                 "9 th", 
+                                 "10 th", 
+                                 "11 th", 
+                                 "12 th"))
+  ) %>%
+  select(-c(age, year, grade))
+
+# Missing pattern design
+final_logical_no_design <- final_logical |>
+  dplyr::select(-c(id, weight, psu, stratum))
+na_percent <- sapply(final_logical_no_design, function(x) mean(is.na(x)) * 100)
+
+na_percent_df <- data.frame(
+  variable   = names(na_percent),
+  na_percent = round(na_percent, 2)
+)
+
+na_percent_df 
+
+
+final_logical_na <- na.omit(final_logical)
+
+final_na <- final_na %>%
+  mutate(date_phy_full0 = ifelse(date_phy_re == "no dating", "0", date_phy_re),
+         date_sex_full0 = ifelse(date_sex_re == "no dating", "0", date_sex_re)) %>%
+  mutate(date_phy_full0 = as.numeric(date_phy_full0),
+         date_sex_full0 = as.numeric(date_sex_full0)
+         ) %>%
+  mutate(
+    victim_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec, force_sex, sex_vio, date_sex_full0)), na.rm = TRUE),
+    phy_vic_total = rowSums(across(c(threat_school, date_phy_full0, bullied, bullied_elec)), na.rm = TRUE),
+    sex_vic_total = rowSums(across(c(force_sex, sex_vio, date_sex_full0)), na.rm = TRUE)
+  )
+
+prop.table(table(final_na$sex_ori_final))
+prop.table(table(final_na$age_re))
+prop.table(table(final_na$grade_re))
+prop.table(table(final_na$race))
+prop.table(table(final_na$female))
+
+# Summary table
+summary_table <- final_na %>%
+  select(-c(id, weight, psu, stratum, sex_ori_re)) %>%
+  tbl_summary(
+    by = sex_ori_final, 
+    digits = list(
+      all_continuous() ~ 2, # Show 2 digits for means/medians of continuous variables
+      all_categorical() ~ c(0, 2)
+    )
+  ) %>%
+  add_overall() 
+
+summary_table
+
+library(psych)
+describe(final_na)
+  
+```
+
+# Revised Plots
+
+```{r}
+# Sex Orientation Simple
+ps_formula <- sex_ori_final ~ year_re + age_re + female + race + grade_re + bodyweight + 
+         phy_fight_3 + weapon_school + seatbelt_nouse + ride_drinkdrive + ride_drink + ride_text +
+         smoke_ever_bin + smokeless_30d_bin + cigar_30d_bin + evapor_ever_bin + smoke_30d_bin + evapor_30d_bin + smoke_nostop + smoke_before_13 +
+         drink_30d_bin + binge_30d_bin + 
+         mari_ever_bin + mari_30d_bin + 
+         pre_ever_bin + coca_ever_bin + inhal_ever_bin + heroin_ever_bin + meth_ever_bin + 
+         ecst_ever_bin + inject_ever_bin + 
+         sex_bin + early_sex + sex_drug + risky_sex + HIV_test +
+        sleep_poor + insufficient_breakfast + poor_exercise
+
+
+final_na$survey.weight <- final_na$weight
+
+balance_check <- SumStat_SW(
+    ps.formula = ps_formula,
+    data = final_na,
+    weight = "overlap",
+    trtgrp = "Heterosexual",
+    survey.indicator = TRUE,
+    svywtname = "survey.weight",  
+    survey.design = "Independent"
+)
+
+m<-length(names(balance_check$ps.weights)[-c(1,2)])+1
+zname<-names(balance_check$ps.weights)[1]
+Z<-unlist(balance_check$ps.weights[zname])
+ncate<-length(unique(Z))
+metric<-"ASD"
+
+# ADD THIS: Define weighted.var
+weighted.var <- TRUE 
+
+dic0<-rep(NA,ncate)
+  for (i in 1:ncate){
+    dic0[i]<-as.character(balance_check$ps.weights[which(balance_check$ps.weights$zindex==i)[1],1])
+  }
+
+wt_list<-c("unweighted",names(balance_check$ps.weights)[-c(1,2)])
+p<-dim(balance_check$unweighted.sumstat)[1]
+wt.type<-rep(wt_list,each=p)
+var.name<-rep(rownames(balance_check$unweighted.sumstat),m)
+
+var.name.order <- rownames(balance_check$unweighted.sumstat)
+
+var_label <- c("Year 2017", "Year 2019", "Year 2021", "Year 2023",
+               "Age 14", "Age 15", "Age 16", "Age 17", "Age 18 or older",
+               "Female", "Black", "Hispanic", "Asian", "American Indian/Alaskan Native", "Hawaiian or Other", "Multiple",
+               "9th grade", "10th grade", "11th grade", "12th grade",
+               "Healthyweight", "Overweight", "Obesity", "Sleep less than 8 hours", "Insufficient breakfast", "Insufficient physical activity", 
+               "Physical fighting", "Bringing weapon to school",
+"Never or rarely wore seatbelt", "Riding with drinking drivers", "Drinking while driving (DD)", "Did not drive for DD", "Texting while driving (TD)", "Did not drive for TD", 
+              "Ever cigarrete use", "Ever e-vapor product use", "Current smokeless tobacco use", "Current cigar use", "Current cigarette use", "Current e-vapor use", "No smoking cessation attempts", "Not ever smoking for cessation", "Smoked before 13", "Not ever smoking for smoking age",
+              "Current alcohol use", "Current binge drinking", 
+              "Ever  marijuana use", "Current marijuana use", 
+              "Ever prescription pain medicine use", "Ever cocaine use", "Ever inhalant use", "Ever heroin use", "Ever methamphetamine use", "Ever ecstasy use", "Illegal injected drug use",
+              "Ever had sex", "Had Sex before 13", "Not have sex ever for sex age", "Sexualized drug use (SDU)", "Not have sex ever for SDU", "Risky sex behaviors (RSB)", "Not have sex ever for RSB", "Ever HIV test"
+)
+
+label_map <- setNames(var_label, var.name.order)
+
+ab.smd <- c()
+
+
+for (wt in wt_list) {
+  wt_ex <- paste0(wt, ".sumstat")
+  if (ncate > 2) {
+    if (weighted.var == TRUE) {
+      if (nrow(balance_check[[wt_ex]]) == 1) {
+        ab.smd <- c(ab.smd, max(abs(balance_check[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))])))
+      } else {
+        ab.smd <- c(ab.smd, apply(abs(balance_check[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))]), 1, max))
+      }
+    } else {
+      if (nrow(balance_check[[wt_ex]]) == 1) {
+        ab.smd <- c(ab.smd, max(abs(balance_check[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))])))
+      } else {
+        ab.smd <- c(ab.smd, apply(abs(balance_check[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))]), 1, max))
+      }
+    }
+  } else {
+    if (weighted.var == TRUE) {
+      if (nrow(x[[wt_ex]]) == 1) {
+        ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))]))
+      } else {
+        ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))]))
+      }
+    } else {
+      if (nrow(x[[wt_ex]]) == 1) {
+        ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))]))
+      } else {
+        ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))]))
+      }
+    }
+  }
+}
+
+threshold <- 0.1
+
+plot.df<-data.frame(wt.type,var.name,ab.smd)
+xl = min(plot.df$ab.smd, 0)
+xu = max(plot.df$ab.smd, 1)
+
+# 定义颜色和形状的映射，确保图例整齐
+pt <- ggplot(plot.df, aes(x=ab.smd, y=var.name)) +
+  theme_bw(base_size = 12) + 
+  # 调整点的大小，避免在长图中显得太稀疏或太拥挤
+  geom_point(aes(color=wt.type, shape=wt.type), size = 1.8, stroke = 1.2) +
+  
+  # 设置 X 轴
+  scale_x_continuous(limits=c(xl, xu), breaks = c(0, threshold, 0.5, 1)) +
+  
+  # 手动设置形状：建议未加权用空心(1)，加权用实心(16)，对比度最高
+  scale_shape_manual(
+    values = c("unweighted" = 1, "overlap" = 16),
+    labels = c("unweighted" = "Unweighted", "overlap" = "Weighted")
+  ) +
+  
+  # 手动设置颜色
+  scale_color_manual(
+    values = c("unweighted" = "black", "overlap" = "red"),
+    labels = c("unweighted" = "Unweighted", "overlap" = "Weighted")
+  ) +
+  
+  # Y 轴变量标签
+  scale_y_discrete(limits = rev(var.name.order), labels = label_map) +  
+  
+  xlab("Absolute Standardized Mean Difference") + 
+  ylab("") +
+  
+  # 辅助线
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = threshold, linetype = "dotted", lwd = 0.8) +
+  
+  # 图例标题
+  labs(color = "Balance Status", shape = "Balance Status") + 
+  
+  # 核心：图例位置与 A4 优化
+  theme(
+    # 将图例移到底部
+    legend.position = "bottom",
+    legend.box = "horizontal",
+    legend.background = element_rect(fill = "white", color = NA),
+    
+    # 针对 60+ 变量的 Y 轴文字优化
+    axis.text.y = element_text(size = 7), # 如果还是挤，可以调到 6.5
+    axis.text.x = element_text(size = 10),
+    
+    # 图例文字大小
+    legend.text = element_text(size = 10),
+    legend.title = element_text(size = 10),
+    
+    # 去掉多余网格线
+    panel.grid.minor = element_blank(),
+    
+    # 调整边距：上方和左右留空
+    plot.margin = margin(10, 15, 10, 10)
+  ) +
+  # 确保图例排成一行
+  guides(color = guide_legend(nrow = 1), shape = guide_legend(nrow = 1))
+
+print(pt)
+
+
+library(Cairo)
+
+# 导出符合 A4 纵向比例的 TIFF
+ggsave("Figure1_HighRes_BottomLegend.tiff", 
+       plot = pt, 
+       device = "tiff",        
+       type = "cairo",         
+       dpi = 600,              # 满足期刊要求的 600 DPI
+       width = 7.5,            # 接近 A4 宽度
+       height = 10.5,          # 纵向拉长以适应 60+ 变量和底部的 Legend
+       units = "in",
+       compression = "lzw")
+
+
+z<-balance_check$ps.weights$zindex
+propensity<-balance_check$propensity
+
+for(i in 1:ncate){
+proptmp<-propensity[,i]
+group<-as.character(Z)
+df<-data.frame(proptmp,group,zindex=z)
+pt<-ggplot(df,aes(x=proptmp,linetype=group, colour=group))+
+  geom_density(size=1.2,show.legend=FALSE)+
+  stat_density(aes(x=proptmp, linetype=group, colour=group),
+               geom="line",position="identity",size=0)+
+  scale_color_brewer(palette="Set1")+
+  xlab(paste("Propensity score for group",dic0[i]))+
+  theme_bw(base_size = 18)+
+  theme(axis.line = element_line(),
+        #panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        panel.background = element_blank())+
+  guides(colour = guide_legend(override.aes=list(size=1.0)))
+}
+
+
+print(pt)
+
+plots <- list()  # create an empty list
+
+for (i in 1:ncate) {
+  proptmp <- propensity[, i]
+  group <- as.character(Z)
+  df <- data.frame(proptmp, group, zindex = z)
+  
+  pt <- ggplot(df, aes(x = proptmp, linetype = group, colour = group)) +
+    geom_density(size = 1.2, show.legend = FALSE) +
+    scale_color_brewer(palette = "Set1") +
+    xlab(dic0[i]) +
+    theme_bw(base_size = 18) +
+    theme(
+      axis.line = element_line(),
+      panel.grid.minor = element_blank(),
+      panel.background = element_blank()
+    )
+  
+  plots[[i]] <- pt  # store each plot
+}
+
+library(patchwork)
+combined_plot <- (plots[[1]] | plots[[2]]) /
+                 (plots[[3]] | plots[[4]])  +
+  plot_layout(guides = 'collect') & 
+  theme(legend.position = "bottom")
+
+combined_plot
+
+ggsave("Figure2_600DPI.tiff", 
+       plot = last_plot(), 
+       device = "tiff",        # 明确指定设备
+       type = "cairo",         # 使用 Cairo 引擎（关键！）
+       dpi = 600, 
+       width = 9,              # 宽度（英寸），根据期刊要求调整
+       height = 9,             # 高度（英寸）
+       units = "in",
+       compression = "lzw")    # LZW 是无损压缩，且能减小文件大小
+```
+
+```{r}
+var_name_order <- row.names(balance_check$unweighted.sumstat)
+var_label <- c("Year2017", "Year2019", "Year2021", "Year2023")
+
+label_map <- setNames(new_labels, var_name_order)
+
+plot.revised<-function(x, type="balance", weighted.var=TRUE, threshold=0.1, metric="ASD", breaks=50,...){
+  #get object info
+  m<-length(names(x$ps.weights)[-c(1,2)])+1
+  zname<-names(x$ps.weights)[1]
+  Z<-unlist(x$ps.weights[zname])
+  ncate<-length(unique(Z))
+  metric<-toupper(metric)
+
+  #extract original treatment labels
+  dic0<-rep(NA,ncate)
+  for (i in 1:ncate){
+    dic0[i]<-as.character(x$ps.weights[which(x$ps.weights$zindex==i)[1],1])
+  }
+
+
+
+  if (type=="balance"){
+    if(!(metric %in% c("ASD","PSD"))){
+      warning("Balance metric unrecognized, 'ASD' calculated instead.")
+      metric="ASD"
+    }
+
+    wt_list<-c("unweighted",names(x$ps.weights)[-c(1,2)])
+    p<-dim(x$unweighted.sumstat)[1]
+    wt.type<-rep(wt_list,each=p)
+    var.name<-rep(rownames(x$unweighted.sumstat),m)
+
+    if(metric=="ASD"){
+      ab.smd=c()
+
+      for (wt in wt_list) {
+        wt_ex <- paste0(wt, ".sumstat")
+        if (ncate > 2) {
+          if (weighted.var == TRUE) {
+            if (nrow(x[[wt_ex]]) == 1) {
+              ab.smd <- c(ab.smd, max(abs(x[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))])))
+            } else {
+              ab.smd <- c(ab.smd, apply(abs(x[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))]), 1, max))
+            }
+          } else {
+            if (nrow(x[[wt_ex]]) == 1) {
+              ab.smd <- c(ab.smd, max(abs(x[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))])))
+            } else {
+              ab.smd <- c(ab.smd, apply(abs(x[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))]), 1, max))
+            }
+          }
+        } else {
+          if (weighted.var == TRUE) {
+            if (nrow(x[[wt_ex]]) == 1) {
+              ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))]))
+            } else {
+              ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + 1):(3 * ncate + choose(ncate, 2))]))
+            }
+          } else {
+            if (nrow(x[[wt_ex]]) == 1) {
+              ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))]))
+            } else {
+              ab.smd <- c(ab.smd, abs(x[[wt_ex]][, (3 * ncate + choose(ncate, 2) + 1):(3 * ncate + 2 * choose(ncate, 2))]))
+            }
+          }
+        }
+      }
+
+
+
+      plot.df<-data.frame(wt.type,var.name,ab.smd)
+      xl = min(plot.df$ab.smd, 0)
+      xu = max(plot.df$ab.smd, 1)
+
+      #SMD Plot
+      pt<-ggplot(plot.df, aes(x=ab.smd, y=var.name))+theme_bw()+
+        geom_point(aes(color=wt.type, shape=wt.type, stroke=1.5), size=4)+
+        #scale_color_manual(values=rep("black", m))+
+        scale_x_continuous(limits=c(xl,xu), breaks = c(0,threshold,1))+
+        scale_shape_manual(values=1:m)+
+        scale_y_discrete(limits = rev(levels(plot.df$var.name)))+
+        xlab("Standardized Mean Differences") + ylab("")+
+        geom_vline(xintercept=0, linetype="dashed")+
+        theme(plot.title = element_text(hjust = 0.5, size=18),
+              axis.text.x=element_text(size=18), axis.text.y=element_text(size=18),
+              axis.title.x=element_text(size=16), legend.text=element_text(size=16),
+              legend.title=element_text(size=16))+
+        geom_vline(xintercept = threshold, linetype="dotted",lwd=1.1)
+      print(pt)
+    }else if(metric=="PSD"){
+      ab.smd=c()
+      for (wt in wt_list) {
+        wt_ex <- paste0(wt, ".sumstat")
+        if (weighted.var == TRUE) {
+          if (nrow(x[[wt_ex]]) == 1) {
+            ab.smd <- c(ab.smd, max(abs(x[[wt_ex]][, (3 * ncate + 2 * choose(ncate, 2) + 1):(4 * ncate + 2 * choose(ncate, 2))])))
+          } else {
+            ab.smd <- c(ab.smd, apply(abs(x[[wt_ex]][, (3 * ncate + 2 * choose(ncate, 2) + 1):(4 * ncate + 2 * choose(ncate, 2))]), 1, max))
+          }
+        } else {
+          if (nrow(x[[wt_ex]]) == 1) {
+            ab.smd <- c(ab.smd, max(abs(x[[wt_ex]][, (4 * ncate + 2 * choose(ncate, 2) + 1):(5 * ncate + 2 * choose(ncate, 2))])))
+          } else {
+            ab.smd <- c(ab.smd, apply(abs(x[[wt_ex]][, (4 * ncate + 2 * choose(ncate, 2) + 1):(5 * ncate + 2 * choose(ncate, 2))]), 1, max))
+          }
+        }
+      }
+
+
+      #SMD forest plot
+      plot.df<-data.frame(wt.type,var.name,ab.smd)
+      xl = min(plot.df$ab.smd, 0)
+      xu = max(plot.df$ab.smd, 1)
+
+      #SMD Plot
+      pt<-ggplot(plot.df, aes(x=ab.smd, y=var.name))+theme_bw(base_size=18)+
+        geom_point(aes(color=wt.type, shape=wt.type, stroke=1.5), size=4)+
+        #scale_color_manual(values=rep("black", m))+
+        scale_x_continuous(limits=c(xl,xu), breaks = c(0,threshold,1))+
+        scale_shape_manual(
+        values = c("unweighted" = 16, "overlap" = 17),  # Define the shapes you want
+        labels = c("unweighted" = "Unweighted", "overlap" = "Weighted")  # Custom labels
+  ) +
+        scale_color_manual(
+        values = c("unweighted" = "black", "overlap" = "red"),  # Define the colors you want
+        labels = c("unweighted" = "Unweighted", "overlap" = "Weighted")  # Custom labels
+  ) +
+        scale_y_discrete(limits = rev(var_name_order),  # Set the desired order here
+                   labels = c("Age" = "Age", 
+                              "RaceWhite" = "White",
+                              "RaceBlack" = "Black",
+                              "RaceHispanic" = "Hispanic",
+                              "RaceOther" = "Other",
+                              "Female" = "Gender", 
+                              "Victimization" = "Victimization", 
+                              "Violence" = "Violence", 
+                              "Smoking" = "Smoking", 
+                              "Drinking" = "Drinking", 
+                              "IllegalDrugs" = "Illegal Drugs", 
+                              "Marijuana" = "Marijuana", 
+                              "RiskySex" = "Risky Sex Behaviors")) +  
+        xlab("Standardized Mean Differences") + ylab("")+
+        geom_vline(xintercept=0, linetype="dashed")+
+        theme(plot.title=element_text(hjust=0.5, size=18),
+              axis.text.x=element_text(size=18), axis.text.y=element_text(size=18),
+              axis.title.x=element_text(size=16), legend.text=element_text(size=16),
+              legend.title=element_text(size=16))+
+        geom_vline(xintercept = threshold, linetype="dotted",lwd=1.1)+
+        labs( color = "IPTW", shape = "IPTW")  
+      print(pt)
+    }
+  }
+
+  if (type=="density"){
+
+    #plot/check the density of propensity score
+    z<-x$ps.weights$zindex
+    propensity<-x$propensity
+
+    for(i in 1:ncate){
+      proptmp<-propensity[,i]
+      group<-as.character(Z)
+      df<-data.frame(proptmp,group,zindex=z)
+      pt<-ggplot(df,aes(x=proptmp,linetype=group, colour=group))+
+        geom_density(size=1.2,show.legend=FALSE)+
+        stat_density(aes(x=proptmp, linetype=group, colour=group),
+                     geom="line",position="identity",size=0)+
+        scale_color_brewer(palette="Set1")+
+        xlab(paste("Propensity score for group",dic0[i]))+
+        theme_bw(base_size = 18)+
+        theme(axis.line = element_line(),
+              #panel.grid.major = element_blank(),
+              panel.grid.minor = element_blank(),
+              panel.background = element_blank())+
+        guides(colour = guide_legend(override.aes=list(size=1.0)))
+
+      #pt
+      print(pt)
+      message(paste("Propensity score for group",dic0[i]))
+      if (i<ncate) {
+        invisible(readline(prompt="Press [enter] to continue"))
+      }
+    }
+  }
+  if (type=="hist"){
+    if (ncate>2) {
+      #plot/check the density of prepensity score
+      z<-x$ps.weights$zindex
+      propensity<-x$propensity
+
+      warning("Histogram only available for binary treatment. Density plot provided instead.")
+
+      for(i in 1:ncate){
+        proptmp<-propensity[,i]
+        group<-as.character(Z)
+        df<-data.frame(proptmp,group,zindex=z)
+        pt<-ggplot(df,aes(x=proptmp,linetype=group, colour=group))+
+          geom_density(size=1.2,show.legend=FALSE)+
+          stat_density(aes(x=proptmp, linetype=group, colour=group),
+                       geom="line",position="identity",size=0)+
+          scale_color_brewer(palette="Set1")+
+          xlab(paste("Propensity score for group",dic0[i]))+
+          theme_bw(base_size = 18)+
+          theme(axis.line = element_line(),
+                panel.grid.minor = element_blank(),
+                panel.background = element_blank())+
+          guides(colour = guide_legend(override.aes=list(size=1.0)))
+
+        #pt
+        print(pt)
+        message(paste("Propensity score for group",dic0[i]))
+        if (i<ncate) {
+          invisible(readline(prompt="Press [enter] to continue"))
+        }
+      }
+    }
+    else{
+      e<-x$propensity[,2]
+      z<-x$ps.weights$zindex
+      #enough room for 8 character-strings in legend
+      par(mar=c(5,4,4,10.1),xpd=TRUE)
+      he1<-hist(e[z==1],breaks=breaks,plot = FALSE)
+      ylim1<-max(he1$counts)+0.5
+      he2<-hist(e[z==2],breaks=breaks,plot = FALSE)
+      ylim2<-max(he2$counts+0.5)
+      ylims<-max(c(ylim1,ylim2))
+
+      hist(e[z==1],breaks=breaks,col="lightslategrey",border="slategray",bty='L',
+           main=NULL,ylab=NULL,xlim=c(max(min(e)-0.2,0),min(max(e)+0.2,1)),xlab="Estimated propensity score",
+           freq=T,cex.lab = 1.5, cex.axis = 1.5 ,cex.main = 2, cex = 2,bty='L',ylim = c(0,ylims))
+      hist(e[z==2],breaks=breaks,add=TRUE,col=rgb(0.8,0.8,0.8,0.5),freq=T)
+
+      legend("right",inset=c(-0.2, 0), title="group",legend=dic0,col=c("lightslategrey","lightgray"),
+             lty=1,lwd=1.5,bty='n',cex=1.5,seg.len = 0.65,xjust = 1)
+    }
+  }
+}
+```
+
+```{r}
+  test <- na.omit(total_ori_join)
+  
+  test <- test %>%
+  mutate(sex_ori_re = factor(sex_ori_re, levels = c("Heterosexual", "Bisexual", "Homosexual"), ordered = TRUE)) %>%
+  rename(Age = age,
+         Race = race,
+         Female = female, 
+         Victimization = victim_total_bin,
+         Violence = fight_total_bin, 
+         Smoking = smoke_total_bin, 
+         Drinking = drink_total_bin, 
+         IllegalDrugs = drug_total_bin, 
+         Marijuana = mari_total_bin,
+         RiskySex = sex_total_bin)
+  
+
+  model <- sex_ori_re ~ Age + Race + Female + Victimization + Violence + Smoking + Drinking + IllegalDrugs + Marijuana + RiskySex
+
+  ori_weight <- SumStat(ps.formula = model, weight = c("overlap"), data = test)
+
+z <- ori_weight$ps.weights$zindex
+Z <- case_when(z == 1 ~ "Heterosexual",
+               z == 2 ~ "Bisexual",
+               z == 3 ~ "Homosexual")
+propensity<-ori_weight$propensity
+```
+
+```{r}
+  plot(ori_weight, metric = "PSD")
+# Combine data into one data frame
+df <- data.frame(
+  proptmp = c(propensity[,1], propensity[,2], propensity[,3]),
+  group = rep(Z, 3),
+  zindex = rep(z, 3),
+  category = factor(rep(c("Heterosexual", "Bisexual", "Homosexual"), each = length(Z)))
+)
+
+# Plot using ggplot2 with faceting and free scales
+pt <- ggplot(df, aes(x = proptmp, linetype = group, colour = group)) +
+  geom_density(size = 1.2, show.legend = TRUE) +
+  stat_density(aes(x = proptmp, linetype = group, colour = group), 
+               geom = "line", position = "identity", size = 0) +
+  scale_color_brewer(palette = "Set1") +
+  labs(color = "Sexual identity", linetype = "Sexual identity", 
+       x = "Inverse Possibility Treatment Weighting", y = "Density") +
+  theme_bw(base_size = 18) +
+  theme(axis.line = element_line(),
+        panel.grid.minor = element_blank(),
+        panel.background = element_blank()) +
+  facet_wrap(~ category, scales = "free")
+
+print(pt)
+
+
+```
+
+# Supplement analysis
+
+```{r}
+test <- na.omit(total_ori_re4)
+design <- svydesign(ids = ~psu, strata = ~stratum, weights = ~weight, data = test, nest = TRUE)
+
+mod1 <- svyglm(sui_total ~ sex_ori_re + age + as.factor(race) + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin, design = design, family = binomial)
+mod <- glm(sui_total ~ sex_ori_re + age + as.factor(race) + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin, data = test, family = "binomial")
+
+summary(mod1)
+summary(mod)
+
+```
+
+# Sensitivity
+
+## time-varying
+
+```{r}
+total_ori_re1$year <- substr(total_ori_re1$id, 1, 4)
+total_ori_re2$year <- substr(total_ori_re2$id, 1, 4)
+total_ori_re3$year <- substr(total_ori_re3$id, 1, 4)
+
+total_ori_re1$race <- factor(total_ori_re1$race, levels = c("White", "Black", "Hispanic", "Asian", "Other"))
+total_ori_re2$race <- factor(total_ori_re2$race, levels = c("White", "Black", "Hispanic", "Asian", "Other"))
+total_ori_re3$race <- factor(total_ori_re3$race, levels = c("White", "Black", "Hispanic", "Asian", "Other"))
+```
+
+## logistic
+
+```{r}
+sen1 <- glm(sui_think ~ sex_ori_re + age + race + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin, data = total_ori_re1, family = binomial())
+
+sen3 <- glm(sui_attpt ~ sex_ori_re + age + race + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin, data = total_ori_re2, family = binomial())
+
+sen5 <- glm(sui_injry ~ sex_ori_re + age + race + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin, data = total_ori_re3, family = binomial())
+
+summary(sen1)
+summary(sen3)
+summary(sen5)
+```
+
+## including time
+
+```{r}
+sen2 <- glm(sui_think ~ sex_ori_re + age + race + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin + year, data = total_ori_re1, family = binomial())
+
+sen4 <- glm(sui_attpt ~ sex_ori_re + age + race + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin + year, data = total_ori_re2, family = binomial())
+
+sen6 <- glm(sui_injry ~ sex_ori_re + age + race + female + victim_total_bin + fight_total_bin + smoke_total_bin + drink_total_bin + drug_total_bin + mari_total_bin + sex_total_bin + year, data = total_ori_re3, family = binomial())
+
+summary(sen2)
+summary(sen4)
+summary(sen6)
+```
+
+## output table
+
+```{r}
+library(jtools)
+
+export_summs(sen1, sen2, sen3, sen4, sen5, sen6, scale = TRUE, exp = TRUE, to.file = "docx", file.name = "sen_alter.docx")
+```
+
+# Wasting trash
+
+```{r}
+ini <- mice(final_impute, maxit = 0)
+pred <- ini$predictorMatrix
+meth <- ini$method
+
+pred[exclude_vars, ] <- 0  
+pred[, exclude_vars] <- 0  
+
+meth["sex_ori_re"] <- "polyreg"
+meth["race"] <- "polyreg"
+meth["bodyweight"] <- "polyreg"
+meth["age"] <- "pmm"
+meth["grade"] <- "pmm"
+
+binary_vars <- c("sui_idea", "sui_plan", "sui_attpt", "sui_injry", "hopeless", 
+                 "female",
+                 "threat_school", "date_phy", "bullied", "bullied_elec",
+                 "force_sex", "sex_vio", "date_sex",
+                 "fight", "weapon_school",
+                 "smoke_ever_bin", "smokeless_30d_bin", "cigar_30d_bin", "evapor_ever_bin",
+                 "smoke_30d_bin", "evapor_30d_bin",
+                 "drink_30d_bin", "binge_30d_bin",
+                 "mari_ever_bin", "mari_30d_bin",
+                 "pre_ever_bin", "coca_ever_bin", "inhal_ever_bin", "heroin_ever_bin", 
+                 "meth_ever_bin", "ecst_ever_bin", "inject_ever_bin",
+                 "sex_bin", "early_sex", "sex_drug", "risky_sex")
+
+final_impute[binary_vars] <- lapply(final_impute[binary_vars], factor)
+
+meth[binary_vars] <- "logreg"
+
+imp <- mice(final_impute, m = 5, method = meth, predictorMatrix = pred, seed = 123)
+
+df <- complete(imp, 1)
+
+df_with_composites <- df %>%
+  mutate(
+    risky_sex_re = case_when(
+      sex_bin == "0" ~ "no sex",
+      sex_bin == "1" & risky_sex == "1" ~ "1",
+      sex_bin == "1" & risky_sex == "0" ~ "0"
+    ),
+    early_sex_re = case_when(
+      sex_bin == "0" ~ "no sex",
+      sex_bin == "1" & early_sex == "1" ~ "1",
+      sex_bin == "1" & early_sex == "0" ~ "0"
+    ),
+    sex_drug_re = case_when(
+      sex_bin == "0" ~ "no sex",
+      sex_bin == "1" & sex_drug == "1" ~ "1",
+      sex_bin == "1" & sex_drug == "0" ~ "0"
+    ),
+    sui_injry_re = case_when(
+      sui_attpt == "0" ~ "no attempt",
+      sui_attpt == "1" & sui_injry == "1" ~ "1",
+      sui_attpt == "1" & sui_injry == "0" ~ "0"
+    )
+  ) %>%
+  mutate(across(c(threat_school, date_phy, bullied, bullied_elec,
+                  force_sex, sex_vio, date_sex), 
+                as.numeric)) %>%
+  mutate(
+    victim_total = rowSums(across(c(threat_school, date_phy, bullied, bullied_elec,
+                                    force_sex, sex_vio, date_sex)), na.rm = TRUE),
+    phy_vic_total = rowSums(across(c(threat_school, date_phy, bullied, bullied_elec)), na.rm = TRUE),
+    sex_vic_total = rowSums(across(c(force_sex, sex_vio, date_sex)), na.rm = TRUE)
+  ) %>%
+  mutate(sui_idea = as.numeric(as.character(sui_idea)),
+       sui_plan = as.numeric(as.character(sui_plan)), 
+       sui_attpt = as.numeric(as.character(sui_attpt)) 
+    )
+
+df_with_composites %>%
+  select(-c(id, weight, psu,stratum)) %>%
+  tbl_summary()
+```
