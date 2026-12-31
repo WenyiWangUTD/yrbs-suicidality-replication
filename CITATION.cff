@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "Please cite the associated paper when using these replication materials."
+title: "Replication code for the 2015–2023 national YRBS regression analyses"
+authors:
+  - family-names: Wang
+    given-names: Wenyi
+preferred-citation:
+  type: article
+  authors:
+    - family-names: Wang
+      given-names: Wenyi
+  title: "Do Victimization and Hopelessness Relate to Suicidality Differently Across Sexual Orientation? Evidence from the 2015–2023 U.S. Youth Risk Behavior Surveys"
+  journal: "Archives of Sexual Behavior"
+  year: 2026
+  doi: "10.1007/s10508-026-03534-x"

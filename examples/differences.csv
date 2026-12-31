@@ -1,0 +1,4 @@
+"model","outcome","term","published_or","log_odds","se","odds_ratio","p","recomputed_or","match"
+"T2_M2","ideation","sex_ori_finalBisexual",2.93,1.0767154451422,0.173072606666985,2.93502345620911,2.36544063577329e-09,2.94,FALSE
+"T3","attempts","(Intercept)",10.73,2.37371293635106,0.198156805130364,10.7371848486994,2.73494415700353e-15,10.74,FALSE
+"T3","ideation","ori_transTransgender",2.73,1.00182547028598,0.455018751175008,2.72324850304502,0.0330987697594591,2.72,FALSE
